@@ -2266,3 +2266,86 @@ completed in 280 s: CN120943813A went 26 → **27/45** (structure_detected_unmat
 Six-document scoreboard after the label-geometry re-extractions:
 31fc 18/18, 6f74 68/69, 44b8 23/27, 5a28 29/34, 94dd 32/42, 8cb5 27/45
 = **197/235 = 83.8%**.
+
+# Handover — patent binding, end of 2026-11-13
+
+## Where the numbers are
+
+Six CN patents, reading-level attribution, all measured with `query_activities`:
+
+| document | short_id | attributed | of | remaining reasons |
+| --- | --- | --- | --- | --- |
+| CN119504738A | 31fc28463eaa | 18 | 18 | — |
+| CN120118069A | 6f7496525086 | 68 | 69 | no_printed_designation 1 |
+| CN120329282A | 44b8daedf307 | 23 | 27 | label_not_read 2, structure_detected_unmatched 2 |
+| CN121270515A | 5a288b034d16 | 29 | 34 | no_printed_designation 5 |
+| CN121717757A | 94dd6070bbd4 | 32 | 42 | label_not_read 8, designation_group_caption 2 |
+| CN120943813A | 8cb5ee26222b | 27 | 45 | group_caption 9, sdm 4, label_not_read 3, no design. 2 |
+| **total** | | **197** | **235** | 83.8% |
+
+Session start was 143/235 (61%). The evidence log of how it moved is
+`docs/rsi-evidence.md`; the deliberately unsupported class is
+`docs/known-limitations.md`.
+
+## Two fixes are committed but NOT yet verified by a run
+
+`python -m pytest tests/unit` → 501 passed; ruff clean. Both are Patent-stage, so
+verification is one `submit_patent_analysis` per document, no re-extraction:
+
+1. **`candidate_owns_designation` reads the tally in the page's spelling.**
+   Found with `explain_reading` on 94dd's `I-2`: the drawing's
+   `designation_counts` was `{1-2: 2, 1-1: 1, 7-1: 1}` while the table asks `I-2`, so
+   `owns` was false and the two readings stayed unbound although the drawing carries
+   both spellings. Fix: the `1`/`I` variants supply the count and are excluded from
+   the rival comparison. **Verify on 94dd** (expect up to +2).
+2. **An example reading binds to the product its section states, entryless.**
+   `explain_reading` on 8cb5's `实施例43` showed `entry_side: []` — no entry row
+   exists at all, while the drawing named 43 owns the designation and the section
+   prepares compound 43. Fix: bind through `_example_product_entry` when exactly one
+   owner exists. **Verify on 8cb5** (its last submit was aborted, nothing ran).
+
+## The remaining gap classes, each with its diagnosis
+
+1. **`designation_group_caption` (9, all 8cb5) — declared unsupported.** One caption
+   names a stereoisomer family (`1-P1 or 1-P2 or 1-P3 or 1-P4`). Picking a member
+   would be an invention. Do not "fix"; `docs/known-limitations.md` says what a real
+   solution needs.
+2. **`structure_detected_unmatched` (8cb5 4, 44b8 2).** Two sub-cases, told apart by
+   `explain_reading`: (a) an example reference with an empty entry side — fix #2
+   above; (b) two *different* structures printed under one number (the final
+   compound and an ester/Boc intermediate). (b) is settled by the printed mass when
+   the section prints it (CN120943813A's 44: 470.2 matches the product to 0.06 Da),
+   and when it does not (its 24: 529.9 vs 527.17, i.e. 1.74 Da — outside the
+   patent's own 0.6 Da) it is a **document inconsistency**: leave it to a human with
+   `inspect_visual(page_image)` on the example's page.
+3. **`label_not_read` (94dd 8, 44b8 2, 8cb5 3).** The caption numbers are printed but
+   do not attach. Four geometry cases are already handled (head band, foot band,
+   caption inside the box's lower half, caption row inside the columns); each has a
+   regression test in `tests/unit/pipeline/test_text_label_assignment.py`. What is
+   left in 94dd is mostly the `1`/`I` tally bug above plus the p32 claims grid; start
+   from `explain_reading` on one of the eight before touching the geometry again.
+4. **`no_printed_designation` (5a28 5, 8cb5 2, 6f74 1) — never examined.** These
+   cells name no compound. Read the table header and the row itself
+   (`inspect_visual(page_text)`), then decide whether the column header supplies the
+   space (a transposed table) or the row is a control/species marker. This is the
+   only class with no diagnosis yet.
+
+## Environment rules that cost real time today
+
+- **Do not edit anything under `src/` while a reingest runs.** The dev backend
+  reloads on source changes, and a reload cancels the in-flight pipeline
+  ("Pipeline cancelled"). Confirmed three times; a reingest in a quiet window
+  completes in ~280 s.
+- **A second editor is active in this working tree** (thirteen modified files that
+  are not mine, including `text_label_assignment.py`, plus new files such as
+  `read_roundtrip.py`, `graph_view.py`, `designation_decode.py`). Check
+  `find src -newermt "-3 minutes"` before starting a run, and re-check that my
+  functions are still present (`_inside_lower_strip`, `_printed_at_a_drawing`,
+  `_LETTERLESS_SERIES_RE`) — their work so far adds to mine, it does not replace it.
+- `submit_extraction` on a document that already has evidence fails closed
+  (immutable batch); use `reingest_document`, and remember it re-mints measurement
+  ids so human/agent attributions do not survive.
+- `explain_reading` is now a registered capability and is the intended first call
+  for any "why is this reading unowned" question: it returns the printed value, the
+  reference space, the drawings, the entry side, the reason with its inputs, and the
+  next step. Two of today's three fixes came from reading its output.
