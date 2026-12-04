@@ -61,10 +61,59 @@ from mbforge.service.use_cases.documents import patent_facts
 logger = get_logger("mbforge.service.pipeline.stages.patent")
 
 __all__ = [
+    "_HEADING_RE",
     "DocumentSection",
     "PatentStage",
-    "_HEADING_RE",
 ]
+
+
+def _bind_table_structure_cells(
+    source_evidence: list[SourceEvidence],
+    measurements: list[dict],
+    candidates: list,
+) -> int:
+    """Bind readings a structure-column table row already names.
+
+    The table text keeps a ``[MOL:n]`` token where the layout producer masked a
+    drawing; the shared resolver turns each token back into the molecule evidence
+    it named, and this hands each reading row its compound. See
+    :mod:`mbforge.service.pipeline.patent.table_structure_cells`.
+    """
+    from mbforge.domain.evidence_kind import TABLE, category_of
+    from mbforge.service.pipeline.patent.table_structure_cells import bind_table_rows
+
+    # The molecule pass stamped its evidence id on the detection it drew, so the
+    # id joins a stored molecule to the evidence row without any frame math.
+    smiles_by_evidence: dict[str, str] = {}
+    for candidate in candidates:
+        smiles = str(getattr(candidate, "canonical_smiles", "") or "")
+        if not smiles:
+            continue
+        for detection in getattr(candidate, "detections", None) or []:
+            evidence_id = str(getattr(detection, "evidence_id", "") or "")
+            if evidence_id:
+                smiles_by_evidence[evidence_id] = smiles
+    if not smiles_by_evidence:
+        return 0
+
+    structures_by_page: dict[int, list[SourceEvidence]] = {}
+    for item in source_evidence:
+        structures_by_page.setdefault(item.page, []).append(item)
+
+    bound = 0
+    for item in source_evidence:
+        if category_of(item.kind) != TABLE:
+            continue
+        if "[MOL:" not in str(item.raw_text or ""):
+            continue
+        bound += bind_table_rows(
+            page_rows=structures_by_page.get(item.page) or [],
+            table_text=str(item.raw_text or ""),
+            table_evidence_id=item.evidence_id,
+            mol_by_evidence=smiles_by_evidence,
+            measurements=measurements,
+        )
+    return bound
 
 
 @dataclass
@@ -95,17 +144,9 @@ class ExtractionOutcome:
 @register(after="markdown")
 class PatentStage:
     name = "patent"
+    needs_pages = False
 
     def execute(self, ctx: PipelineContext) -> StageResult:
-        if ctx.run_id is None:
-            return StageResult(
-                stage=self.name,
-                status="error",
-                message="Missing run context",
-                error_code=PipelineErrorCode.MISSING_CONTEXT,
-                recoverable=False,
-            )
-
         from mbforge.service.pipeline.cancellation import (
             default_registry,
             make_cancel_check,
@@ -123,7 +164,6 @@ class PatentStage:
             issues = list(outcome.issues)
             artifact = PatentFactsArtifact(
                 doc_id=ctx.doc_id,
-                run_id=ctx.run_id,
                 sections=[
                     PatentSectionModel(
                         section_id=section.section_id,
@@ -196,7 +236,7 @@ class PatentStage:
         logger.info(
             "Patent facts committed for %s (revision %d): %d sections, %d entries, "
             "%d examples, %d assay methods, %d measurements, %d issues "
-            "(run %s, projection_ok=%s)",
+            "(projection_ok=%s)",
             ctx.doc_id,
             publication.revision,
             len(outcome.sections),
@@ -205,7 +245,6 @@ class PatentStage:
             len(outcome.assay_methods),
             len(measurements),
             len(issues),
-            ctx.run_id,
             publication.projection_ok,
         )
         message = (
@@ -242,12 +281,11 @@ class PatentStage:
                 "projection_ok": publication.projection_ok,
                 "analysis_status": "disabled",
                 "extraction_mode": "deterministic",
-                "run_id": ctx.run_id,
                 "artifact_path": str(publication.projection_path),
             },
         )
 
-    def _extract(self, ctx: PipelineContext, cancel_check) -> ExtractionOutcome:
+    def _extract(self, ctx: PipelineContext, cancel_check) -> ExtractionOutcome:  # noqa: C901 - complexity exemption; split before adding branches
         """Read SQL evidence once and project all Patent facts."""
         from mbforge.service.pipeline.activity.extraction import (
             extract_activity_measurements_from_evidence,
@@ -255,7 +293,6 @@ class PatentStage:
         from mbforge.service.pipeline.artifacts.evidence_join import (
             load_document_evidence,
         )
-        from mbforge.service.pipeline.artifacts.hydration import load_detections
 
         source_evidence = load_document_evidence(ctx.library_root, ctx.doc_id)
         sections = parse_source_evidence_sections(source_evidence, ctx.doc_id)
@@ -317,12 +354,19 @@ class PatentStage:
             source_evidence, ctx.doc_id
         )
         candidates = list(ctx.candidates)
-        if not candidates:
-            detection_result = load_detections(ctx.library_root, ctx.doc_id)
-            if detection_result is not None:
-                candidates = detection_result[0]
         ctx.candidates = candidates
-        characterizations = extract_characterization(source_evidence, ctx.doc_id)
+        cell_bound = _bind_table_structure_cells(
+            source_evidence, measurements, candidates
+        )
+        if cell_bound:
+            logger.info(
+                "Patent structure-column cells for %s: %d reading(s) bound",
+                ctx.doc_id,
+                cell_bound,
+            )
+        characterizations = extract_characterization(
+            source_evidence, ctx.doc_id, candidates
+        )
         # A printed mass that disagrees with the structure claiming that label is
         # evidence for a correction, not a correction: it becomes a review item and
         # only a human's confirm rewrites the SMILES. It runs after the printed
@@ -407,6 +451,21 @@ class PatentStage:
         names.extend(extract_prose_compound_names(source_evidence, ctx.doc_id))
         _backfill_entry_names(all_entries, names)
         issues.extend(_family_issues(characterizations, names, routes))
+        # A reading cites the example number while the section prints the
+        # compound's systematic name and draws it. Parsing that name and asking
+        # whether the document already stores that exact structure is the only
+        # deterministic join the corpus offers for these documents.
+        from mbforge.service.pipeline.patent.name_structures import (
+            bind_name_matches,
+        )
+
+        name_bound = bind_name_matches(measurements, names, candidates)
+        if name_bound:
+            logger.info(
+                "Patent name->structure for %s: %d reading(s) bound",
+                ctx.doc_id,
+                name_bound,
+            )
         # The document declares its own structure-activity mapping in each example
         # heading; joining through that declaration is what turns a reading into
         # (structure, value) without guessing at a detected label.

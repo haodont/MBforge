@@ -16,12 +16,9 @@ from mbforge.domain.types import ExtractionResult
 from mbforge.service.pipeline.extract.text import (
     ExtractedDocument,
     PageContent,
-    TextSpan,
 )
 from mbforge.service.pipeline.runner import PipelineResult, run_pipeline
 from mbforge.service.pipeline.stage import PipelineErrorCode, StageResult
-
-RUN_ID = "20260909123456"
 
 
 def _fake_layout_page(num: int, text: str) -> PageContent:
@@ -40,12 +37,11 @@ def _fake_layout_page(num: int, text: str) -> PageContent:
                 "text": text,
             }
         ],
-        text_spans=[TextSpan(text, bbox, 0)],
     )
 
 
 def _fake_layout_extract(*_args: Any, **_kwargs: Any) -> ExtractedDocument:
-    """Stand-in for ``extract_layout_text`` over the 2-page ``sample_pdf``."""
+    """Stand-in for the layout half of ``extract_document`` over the 2-page ``sample_pdf``."""
     return ExtractedDocument(
         raw_text="page one text\n\npage two text",
         page_count=2,
@@ -79,7 +75,6 @@ def _drive_all(
     *,
     doc_id: str,
     on_progress: Any = None,
-    run_id: str = RUN_ID,
 ) -> PipelineResult:
     """Run every node in DAG order against one shared attempt run ID."""
     result: PipelineResult | None = None
@@ -89,7 +84,6 @@ def _drive_all(
             library_root,
             doc_id=doc_id,
             stage=stage,
-            run_id=run_id,
             on_progress=on_progress,
         )
     assert result is not None
@@ -125,15 +119,17 @@ def test_run_pipeline_selects_the_claimed_stage_from_the_dag(tmp_path: Path) -> 
 
     class ExtractProbe:
         name = "extract"
+        needs_pages = True
 
-        def execute(self, ctx) -> StageResult:  # noqa: ANN001 - protocol fixture
+        def execute(self, ctx) -> StageResult:
             ran.append("extract")
             return StageResult(stage="extract", status="success", message="ok")
 
     class MarkdownProbe:
         name = "markdown"
+        needs_pages = True
 
-        def execute(self, ctx) -> StageResult:  # noqa: ANN001
+        def execute(self, ctx) -> StageResult:
             ran.append("markdown")
             return StageResult(stage="markdown", status="success", message="ok")
 
@@ -146,7 +142,6 @@ def test_run_pipeline_selects_the_claimed_stage_from_the_dag(tmp_path: Path) -> 
             str(tmp_path / "library"),
             doc_id="only-one",
             stage="extract",
-            run_id=RUN_ID,
         )
 
     assert ran == ["extract"]
@@ -160,12 +155,8 @@ def test_drive_all_nodes_persists_markdown(sample_pdf: Path, tmp_path: Path) -> 
 
     with (
         patch(
-            "mbforge.service.pipeline.detection.extraction.extract_molecules_from_pdf",
-            return_value=[],
-        ),
-        patch(
-            "mbforge.service.pipeline.extract.text.extract_layout_text",
-            side_effect=_fake_layout_extract,
+            "mbforge.service.pipeline.extract.text.extract_document",
+            side_effect=lambda *a, **k: (_fake_layout_extract(*a, **k), []),
         ),
     ):
         result = _drive_all(str(sample_pdf), str(library_root), doc_id="sample_doc")
@@ -183,22 +174,18 @@ def test_extract_evidence_failure_does_not_run_downstream_stages(
     library_root = tmp_path / "library"
     library_root.mkdir(parents=True, exist_ok=True)
 
-    def forbidden_markdown(_stage, _ctx) -> StageResult:  # noqa: ANN001
+    def forbidden_markdown(_stage, _ctx) -> StageResult:
         raise AssertionError("Markdown ran after a failed Extract")
 
     events: list[dict] = []
 
-    def _capture(event) -> None:  # noqa: ANN001
+    def _capture(event) -> None:
         events.append({"stage": event.stage, "event": event.event, "data": event.data})
 
     with (
         patch(
-            "mbforge.service.pipeline.detection.extraction.extract_molecules_from_pdf",
-            return_value=[],
-        ),
-        patch(
-            "mbforge.service.pipeline.extract.text.extract_layout_text",
-            side_effect=_fake_layout_extract,
+            "mbforge.service.pipeline.extract.text.extract_document",
+            side_effect=lambda *a, **k: (_fake_layout_extract(*a, **k), []),
         ),
         patch(
             "mbforge.db.source_evidence.persist_source_evidence",
@@ -246,17 +233,11 @@ def test_pipeline_aborts_on_fatal_patent_publish_error(
 
     with (
         patch(
-            "mbforge.service.pipeline.extract.text.extract_layout_text",
-            side_effect=_fake_layout_extract,
-        ),
-        patch(
-            "mbforge.service.pipeline.stages.extract_stage._detect_molecules",
-            return_value={
-                "molecule_count": 1,
-                "rejected_count": 0,
-                "pending_review_count": 0,
-                "results": [fake_result],
-            },
+            "mbforge.service.pipeline.extract.text.extract_document",
+            side_effect=lambda *a, **k: (
+                _fake_layout_extract(*a, **k),
+                [fake_result],
+            ),
         ),
         patch(
             "mbforge.service.use_cases.documents.patent_facts.publish_document_facts",
@@ -285,11 +266,12 @@ def test_progress_callback_failure_does_not_abort_stage(tmp_path: Path) -> None:
 
     class ExtractProbe:
         name = "extract"
+        needs_pages = True
 
-        def execute(self, ctx) -> StageResult:  # noqa: ANN001 - protocol fixture
+        def execute(self, ctx) -> StageResult:
             return StageResult(stage="extract", status="success", message="ok")
 
-    def _broken_progress(_event) -> None:  # noqa: ANN001 - callback fixture
+    def _broken_progress(_event) -> None:
         raise OSError("stdout pipe closed")
 
     with patch(
@@ -301,7 +283,6 @@ def test_progress_callback_failure_does_not_abort_stage(tmp_path: Path) -> None:
             str(tmp_path / "library"),
             doc_id="progress-callback",
             stage="extract",
-            run_id=RUN_ID,
             on_progress=_broken_progress,
         )
 

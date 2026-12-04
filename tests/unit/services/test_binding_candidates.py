@@ -16,7 +16,7 @@ from mbforge.contracts.measurement import (
     MeasurementAttribution,
     MeasurementRecord,
 )
-from mbforge.db.measurement_store import replace_document_measurements
+from mbforge.db.measurements.writes import replace_document_measurements
 from mbforge.db.source_evidence import persist_source_evidence
 from mbforge.domain.evidence import SourceEvidence
 from mbforge.service.use_cases.documents.binding_candidates import binding_candidates

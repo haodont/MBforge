@@ -41,17 +41,21 @@ def _clean_registry():
         default_registry.unregister(leftover)
 
 
-def _seed_queue_task(
-    library_root: Path, task_id: str, run_id: str | None = None
-) -> None:
+def _seed_queue_task(library_root: Path, task_id: str) -> None:
     db = DatabaseManager.get(str(library_root))
     db.initialize()
     with db.connection() as conn:
         conn.execute(
-            "INSERT INTO ingest_queue "
-            "(id, file_path, doc_id, run_id, status, created_at) "
-            "VALUES (?, ?, ?, ?, 'pending', datetime('now'))",
-            (task_id, "fake.pdf", "sample_doc", run_id or task_id),
+            "INSERT OR IGNORE INTO documents "
+            "(doc_id, file_name, created_at, current_job_id) "
+            "VALUES (?, ?, '2026-01-01', ?)",
+            (task_id, f"{task_id}.pdf", task_id),
+        )
+        conn.execute(
+            "INSERT INTO jobs "
+            "(id, doc_id, file_path, start_stage, stage, status, created_at, updated_at) "
+            "VALUES (?, ?, 'fake.pdf', 'extract', 'extract', 'pending', 1, 1)",
+            (task_id, task_id),
         )
 
 
@@ -59,7 +63,7 @@ def _queue_status(library_root: Path, task_id: str) -> str:
     db = DatabaseManager.get(str(library_root))
     with db.connection() as conn:
         row = conn.execute(
-            "SELECT status FROM ingest_queue WHERE id = ?", (task_id,)
+            "SELECT status FROM jobs WHERE id = ?", (task_id,)
         ).fetchone()
     return row[0]
 
@@ -148,18 +152,17 @@ def test_registry_cleared_on_success_and_failure(
 
     with (
         patch(
-            "mbforge.service.pipeline.detection.extraction.extract_molecules_from_pdf",
-            return_value=[],
-        ),
-        patch(
-            "mbforge.service.pipeline.extract.text.extract_layout_text",
-            return_value=ExtractedDocument(
-                raw_text="page one text\n\npage two text",
-                page_count=2,
-                pages=[
-                    PageContent(page_num=1, text="page one text"),
-                    PageContent(page_num=2, text="page two text"),
-                ],
+            "mbforge.service.pipeline.extract.text.extract_document",
+            return_value=(
+                ExtractedDocument(
+                    raw_text="page one text\n\npage two text",
+                    page_count=2,
+                    pages=[
+                        PageContent(page_num=1, text="page one text"),
+                        PageContent(page_num=2, text="page two text"),
+                    ],
+                ),
+                [],
             ),
         ),
         patch("mbforge.service.pipeline.markdown.esmiles_insert.insert_esmiles_blocks"),
@@ -182,7 +185,7 @@ def test_registry_cleared_on_success_and_failure(
 
     with (
         patch(
-            "mbforge.service.pipeline.extract.text.extract_layout_text",
+            "mbforge.service.pipeline.extract.text.extract_document",
             side_effect=RuntimeError("disk full"),
         ),
         pytest.raises(RuntimeError, match="disk full"),
@@ -212,11 +215,10 @@ def test_extract_stage_reraises_cancellation(tmp_path: Path, sample_pdf: Path) -
         library_root=tmp_path,
         doc_id="doc",
         task_id="t",
-        run_id="run-1",
     )
     with (
         patch(
-            "mbforge.service.pipeline.extract.text.extract_layout_text",
+            "mbforge.service.pipeline.extract.text.extract_document",
             side_effect=TaskCancelledError("t"),
         ),
         pytest.raises(TaskCancelledError),
@@ -230,11 +232,10 @@ def test_extract_stage_reraises_cancellation(tmp_path: Path, sample_pdf: Path) -
 # ---------------------------------------------------------------------------
 
 
-def test_router_cancel_releases_only_unclaimed_tasks(tmp_path: Path) -> None:
-    """Router releases a pending task; a claimed one is left to its runner."""
-    from mbforge.api.http.pipeline import pipeline as pipeline_router
+def test_cancel_batch_releases_only_unclaimed_tasks(tmp_path: Path) -> None:
+    """Cancelling releases a pending task; a claimed one is left to its runner."""
     from mbforge.server.ingest import worker
-    from mbforge.service.dto.pipeline import PipelineTaskBatchRequest
+    from mbforge.service.use_cases.pipeline import ingest
 
     library_root = tmp_path / "library"
     library_root.mkdir(parents=True, exist_ok=True)
@@ -242,35 +243,19 @@ def test_router_cancel_releases_only_unclaimed_tasks(tmp_path: Path) -> None:
     # The task is not executing inside this process: no worker has claimed it.
     _seed_queue_task(library_root, "pending-task")
     assert not worker.is_task_active("pending-task")
-    with patch(
-        "mbforge.api.http.pipeline.pipeline.resolve_library_root",
-        return_value=library_root,
-    ):
-        body = PipelineTaskBatchRequest(
-            library_root=str(library_root), run_ids=["pending-task"]
-        )
-        result = asyncio.run(pipeline_router.pipeline_cancel_batch(body))
+    result = asyncio.run(ingest.cancel_batch(str(library_root), ["pending-task"]))
     assert result.updated == 1
-    # Router released the entry because the runner will never start.
+    # Released the entry because the runner will never start.
     assert not is_task_cancelled("pending-task")
     assert len(default_registry) == 0
     assert _queue_status(library_root, "pending-task") == "cancelled"
     release_task("pending-task")
 
     # A task currently executing in this process (claimed by the queue worker);
-    # the runner owns the registry cleanup, not the router.
+    # the runner owns the registry cleanup, not the cancel call.
     _seed_queue_task(library_root, "running-task")
-    with (
-        patch(
-            "mbforge.api.http.pipeline.pipeline.resolve_library_root",
-            return_value=library_root,
-        ),
-        patch("mbforge.server.ingest.worker.is_task_active", return_value=True),
-    ):
-        body = PipelineTaskBatchRequest(
-            library_root=str(library_root), run_ids=["running-task"]
-        )
-        asyncio.run(pipeline_router.pipeline_cancel_batch(body))
+    with patch("mbforge.server.ingest.worker.is_task_active", return_value=True):
+        asyncio.run(ingest.cancel_batch(str(library_root), ["running-task"]))
     # Marked cancelled, still registered until the runner's finally runs.
     assert is_task_cancelled("running-task")
     # Simulate the runner reaching a checkpoint and terminating.
@@ -289,7 +274,7 @@ def test_retry_skips_task_until_active_runner_wrapper_exits(tmp_path: Path) -> N
     db = DatabaseManager.get(str(library_root))
     with db.connection() as conn:
         conn.execute(
-            "UPDATE ingest_queue SET status = 'cancelled' WHERE id = ?",
+            "UPDATE jobs SET status = 'cancelled' WHERE id = ?",
             ("retry-race",),
         )
 

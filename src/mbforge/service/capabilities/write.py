@@ -23,13 +23,18 @@ from mbforge.service.capabilities.registry import (
     register,
 )
 from mbforge.service.use_cases import review_proposals
-from mbforge.service.use_cases.documents.document_refs import short_doc_id
+from mbforge.service.use_cases.documents import importing
 from mbforge.service.use_cases.documents.library import LibraryStore
 from mbforge.service.use_cases.pipeline import ingest
 
-_ACTIVE_RUN_STATUSES = {"pending", "processing", "blocked"}
-
 _document_locks: dict[tuple[str, str], asyncio.Lock] = {}
+
+
+class JobRef(BaseModel):
+    """One document processing job queued for processing."""
+
+    doc_id: str
+    job_id: str
 
 
 def _document_lock(library_root: str, doc_id: str) -> asyncio.Lock:
@@ -56,11 +61,10 @@ class ImportPdfInput(BaseModel):
 
 class ImportPdfOutput(BaseModel):
     doc_id: str
-    short_id: str
     title: str
     file_name: str
     status: str
-    run_id: str | None = None
+    job_id: str | None = None
 
 
 class SubmitExtractionInput(BaseModel):
@@ -68,9 +72,8 @@ class SubmitExtractionInput(BaseModel):
 
 
 class SubmitExtractionOutput(BaseModel):
-    run_id: str
     doc_id: str
-    short_id: str
+    job_id: str
 
 
 class SubmitPatentAnalysisInput(BaseModel):
@@ -78,9 +81,7 @@ class SubmitPatentAnalysisInput(BaseModel):
 
 
 class SubmitPatentAnalysisOutput(BaseModel):
-    doc_id: str
-    short_id: str
-    run_ids: list[str] = Field(default_factory=list)
+    jobs: list[JobRef] = Field(default_factory=list)
     enqueued: int
     skipped: int
 
@@ -90,27 +91,24 @@ class ReingestDocumentInput(BaseModel):
 
 
 class ReingestDocumentOutput(BaseModel):
-    run_id: str
     doc_id: str
-    short_id: str
+    job_id: str
 
 
 class RunActionInput(BaseModel):
     action: Literal["cancel", "retry"] = Field(
         ...,
         description=(
-            "`cancel` stops an active run; `retry` re-queues its failed or "
-            "cancelled nodes."
+            "`cancel` stops an active document job; `retry` creates a new job from "
+            "the failed stage."
         ),
     )
-    run_id: str = Field(
-        ..., min_length=1, max_length=128, description="Pipeline run id."
-    )
+    doc_id: str = doc_id_field()
 
 
 class RunActionOutput(BaseModel):
     action: Literal["cancel", "retry"]
-    run_id: str
+    doc_id: str
     updated: int
 
 
@@ -147,29 +145,24 @@ def _resolve_import_path(library_root: str, raw: str) -> Path:
     return resolved
 
 
-async def _active_run_id(library_root: str, doc_id: str) -> str | None:
-    tasks = await ingest.list_tasks(library_root)
-    for task in tasks:
-        if task.get("doc_id") == doc_id and task.get("status") in _ACTIVE_RUN_STATUSES:
-            run_id = task.get("run_id")
-            if run_id:
-                return str(run_id)
-            return None
-    return None
+async def _active_job_id(library_root: str, doc_id: str) -> str | None:
+    return await asyncio.to_thread(ingest.active_job_id, library_root, doc_id)
 
 
 async def import_pdf(
     context: CapabilityContext, request: ImportPdfInput
 ) -> CapabilityResult:
     path = _resolve_import_path(context.library_root, request.path)
-    store = LibraryStore.get(context.library_root)
-    document = await asyncio.to_thread(store.add_document, path, request.title)
-    run_id = await ingest.auto_enqueue_on_import(context.library_root, document.doc_id)
+    imported = await importing.import_library_path(
+        context.library_root, path, request.title
+    )
     return CapabilityResult(
         data=ImportPdfOutput(
-            **document.to_dict(),
-            short_id=short_doc_id(document.doc_id),
-            run_id=run_id,
+            doc_id=imported.doc_id,
+            title=imported.title,
+            file_name=imported.file_name,
+            status=imported.status,
+            job_id=imported.job_id,
         )
     )
 
@@ -182,15 +175,16 @@ async def submit_extraction(
         document = await asyncio.to_thread(store.load_document, request.doc_id)
         if document is None:
             raise NotFoundError("document not found", detail=request.doc_id)
-        active = await _active_run_id(context.library_root, request.doc_id)
-        if active:
-            raise ConflictError("document already has an active run", detail=active)
-        run_id = await ingest.enqueue(context.library_root, request.doc_id)
+        active = await _active_job_id(context.library_root, request.doc_id)
+        if active is not None:
+            raise ConflictError(
+                "document already has an active job", detail=str(active)
+            )
+        enqueued = await ingest.enqueue(context.library_root, request.doc_id)
     return CapabilityResult(
         data=SubmitExtractionOutput(
-            run_id=run_id,
             doc_id=request.doc_id,
-            short_id=short_doc_id(request.doc_id),
+            job_id=enqueued.job_id,
         )
     )
 
@@ -214,17 +208,19 @@ async def submit_patent_analysis(
                 "document has no extracted source evidence; run submit_extraction first",
                 detail=request.doc_id,
             )
-        active = await _active_run_id(context.library_root, request.doc_id)
-        if active:
-            raise ConflictError("document already has an active run", detail=active)
+        active = await _active_job_id(context.library_root, request.doc_id)
+        if active is not None:
+            raise ConflictError(
+                "document already has an active job", detail=str(active)
+            )
         result = await ingest.enqueue_patent_analysis(
             context.library_root, [request.doc_id]
         )
     return CapabilityResult(
         data=SubmitPatentAnalysisOutput(
-            doc_id=request.doc_id,
-            short_id=short_doc_id(request.doc_id),
-            run_ids=result.run_ids,
+            jobs=[
+                JobRef(doc_id=item.doc_id, job_id=item.job_id) for item in result.jobs
+            ],
             enqueued=result.updated,
             skipped=result.skipped,
         )
@@ -242,16 +238,17 @@ async def reingest_document(
         source = await asyncio.to_thread(store.resolve_file, request.doc_id)
         if source is None:
             raise NotFoundError("document source file not found", detail=request.doc_id)
-        active = await _active_run_id(context.library_root, request.doc_id)
-        if active:
-            raise ConflictError("document already has an active run", detail=active)
+        active = await _active_job_id(context.library_root, request.doc_id)
+        if active is not None:
+            raise ConflictError(
+                "document already has an active job", detail=str(active)
+            )
         await asyncio.to_thread(store.clear_pipeline_data, request.doc_id)
-        run_id = await ingest.enqueue(context.library_root, request.doc_id)
+        enqueued = await ingest.enqueue(context.library_root, request.doc_id)
     return CapabilityResult(
         data=ReingestDocumentOutput(
-            run_id=run_id,
             doc_id=request.doc_id,
-            short_id=short_doc_id(request.doc_id),
+            job_id=enqueued.job_id,
         )
     )
 
@@ -259,14 +256,14 @@ async def reingest_document(
 async def run_control(
     context: CapabilityContext, request: RunActionInput
 ) -> CapabilityResult:
-    """Cancel or retry one run; both act on the same queue rows."""
+    """Cancel a live job or create its retry job from the failed stage."""
     batch = ingest.cancel_batch if request.action == "cancel" else ingest.retry_batch
-    result = await batch(context.library_root, [request.run_id])
+    result = await batch(context.library_root, [request.doc_id])
     if result.updated == 0:
-        raise NotFoundError("run not found", detail=request.run_id)
+        raise NotFoundError("document pipeline not found", detail=request.doc_id)
     return CapabilityResult(
         data=RunActionOutput(
-            action=request.action, run_id=request.run_id, updated=result.updated
+            action=request.action, doc_id=request.doc_id, updated=result.updated
         )
     )
 
@@ -286,9 +283,9 @@ register(
         name="import_pdf",
         description=(
             "Register a PDF already inside the active library directory and, "
-            "unless ingest.auto_enqueue_on_import is disabled, queue Extract -> "
-            "Markdown. Returns run_id (null when not queued or the enqueue "
-            "failed); continue with submit_patent_analysis for Patent."
+            "unless ingest.auto_enqueue_on_import is disabled, queue the full "
+            "Extract -> Markdown -> Patent job. Returns the document id and "
+            "job_id (null when not queued or the enqueue failed)."
         ),
         input_model=ImportPdfInput,
         output_model=ImportPdfOutput,
@@ -300,9 +297,9 @@ register(
     Capability(
         name="submit_extraction",
         description=(
-            "Submit a registered document to Extract -> Markdown; Patent is a "
-            "separate opt-in run. The CLI notifies the session when the run "
-            "ends, so do not poll get_run."
+            "Submit a registered document to the full Extract -> Markdown -> "
+            "Patent run. Observe progress with `runs` (action get); this call "
+            "returns as soon as the job is queued."
         ),
         input_model=SubmitExtractionInput,
         output_model=SubmitExtractionOutput,
@@ -314,8 +311,9 @@ register(
     Capability(
         name="submit_patent_analysis",
         description=(
-            "Queue the Patent stage for a document whose Extract evidence "
-            "exists. The CLI notifies the session when it ends; then read "
+            "Re-derive Patent facts for a document whose Extract evidence "
+            "exists (for example after the evidence changed). Import already "
+            "runs Patent. Observe the job with `runs`, then read "
             "get_patent_result."
         ),
         input_model=SubmitPatentAnalysisInput,
@@ -341,8 +339,8 @@ register(
     Capability(
         name="run_control",
         description=(
-            "Act on one pipeline run: action=cancel stops an active run, "
-            "action=retry re-queues its failed or cancelled nodes."
+            "Act on one pipeline run: action=cancel stops an active job, "
+            "action=retry creates a new job from the failed stage."
         ),
         input_model=RunActionInput,
         output_model=RunActionOutput,

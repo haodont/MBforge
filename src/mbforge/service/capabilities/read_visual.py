@@ -207,8 +207,8 @@ class VisualOutput(BaseModel):
     molecules: list[RecognizedMolecule] = Field(default_factory=list)
     smiles: str | None = None
     esmiles: str | None = None
-    coref: list[str] = Field(default_factory=list)
-    coref_primary: str | None = None
+    labels: list[str] = Field(default_factory=list)
+    label_primary: str | None = None
     recognized: bool | None = None
     image_base64: str | None = None
     mime_type: str | None = None
@@ -221,8 +221,8 @@ class RecognizeStructureImageInput(BaseModel):
 class RecognizeStructureImageOutput(BaseModel):
     smiles: str
     esmiles: str
-    coref: list[str] = Field(default_factory=list)
-    coref_primary: str
+    labels: list[str] = Field(default_factory=list)
+    label_primary: str
     recognized: bool
 
 
@@ -238,14 +238,14 @@ def _decode_structure_image(payload: str) -> Any:
         _, _, encoded = encoded.partition(",")
     try:
         raw = base64.b64decode(encoded, validate=True)
-    except Exception as exc:  # noqa: BLE001 - malformed client input
+    except Exception as exc:
         raise ValidationError("image_base64 is not valid base64") from exc
     if len(raw) > 8 * 1024 * 1024:
         raise ValidationError("image_base64 decodes to more than 8 MiB")
     try:
         image = Image.open(io.BytesIO(raw))
         image.load()
-    except Exception as exc:  # noqa: BLE001 - malformed client input
+    except Exception as exc:
         raise ValidationError("image_base64 is not a readable image") from exc
     if image.width > 4096 or image.height > 4096:
         raise ValidationError("image dimensions must not exceed 4096x4096")
@@ -286,8 +286,8 @@ async def recognize_structure_image_capability(
         data=RecognizeStructureImageOutput(
             smiles=result.smiles,
             esmiles=result.esmiles,
-            coref=result.coref,
-            coref_primary=result.coref_primary,
+            labels=result.labels,
+            label_primary=result.label_primary,
             recognized=bool(result.smiles or result.esmiles),
         )
     )

@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from mbforge.domain.activity import UNIT_PATTERN
 from mbforge.foundation.logger import get_logger
 from mbforge.service.pipeline.activity.normalization import (
     METRIC_TOKEN_RE,
@@ -30,8 +31,8 @@ _ACTIVITY_HEADER_RE = re.compile(
     re.IGNORECASE,
 )
 _ACTIVITY_VALUE_RE = re.compile(
-    r"(?:<|>|~|=|≤|≥)?\s*\d+(?:\.\d+)?\s*"
-    r"(?:nM|μM|uM|mM|pM|M|%|fold|x)\b|"
+    rf"(?:<|>|~|=|≤|≥)?\s*\d+(?:\.\d+)?\s*"
+    rf"(?:{UNIT_PATTERN})\b|"
     r"\+{2,4}|[十]{2,4}|"
     r"\b(?:active|inactive|weak|moderate|strong|ND|NA|NT)\b",
     re.IGNORECASE,
@@ -52,7 +53,16 @@ _QUALITATIVE_CELL_RE = re.compile(
 )
 #: A published "no data" marker. It is a missing value, not an inactivity grade
 #: and not a zero; the cell is counted as handled but produces no measurement.
-_MISSING_VALUE_RE = re.compile(r"^(?:ND|NA|NT)$", re.IGNORECASE)
+#:
+#: A printed dash is the same statement in typographic form, and it is common in
+#: patent SAR tables (``pEC50 | pKd`` with no Kd measured). The dash set covers
+#: what OCR actually returns for it: em/en dash, minus sign, katakana prolonged
+#: sound, half/full-width hyphen and the CJK ``一`` that a one-stroke dash reads
+#: as. Without these a dash cell counted as *unreadable*, and
+#: ``_simple_activity_table_is_complete`` then discarded the whole table —
+#: measured on US20250289792A1 p71, where 15 dash cells withheld 71 readings
+#: whose values were all present and readable.
+_MISSING_VALUE_RE = re.compile(r"^(?:ND|NA|NT|[\-–—−ー－一]+)$", re.IGNORECASE)
 #: One printed value expression: a comparator, a number, an optional error term
 #: (``± SEM``) and an optional parenthetical percentage. A cell that prints two
 #: of them holds two readings the layout merged into one cell, so neither can
@@ -70,12 +80,23 @@ _DESIGNATION_CODE_RE = re.compile(r"^[A-Za-z]{1,4}\d{2,}[A-Za-z]?$")
 _DESIGNATION_CJK_RE = re.compile(r"^(?=.*\d)[\w\u4e00-\u9fff\-–.()（）]{1,32}$")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 _STANDALONE_VALUE_RE = re.compile(
-    r"^(?:<|>|~|=|≤|≥)?\s*[-+]?\d+(?:\.\d+)?\s*"
-    r"(?:nM|μM|uM|mM|pM|M|%|fold|x)?\s*$|^[+十]{1,4}$|^[A-Da-d]$",
+    rf"^(?:<|>|~|=|≤|≥)?\s*[-+]?\d+(?:\.\d+)?\s*"
+    rf"(?:{UNIT_PATTERN})?\s*$|^[+十]{{1,4}}$|^[A-Da-d]$",
     re.IGNORECASE,
 )
 _LABEL_HEADER_RE = re.compile(
     r"(?:compound|example|molecule|no\b|编号|实施例|化合物|code)", re.IGNORECASE
+)
+#: A header cell that *is* the designation column (``Ex.``), not a metric that
+#: happens to sit beside one. A spanning assay title above the metric row lends
+#: every column a metric, and without this the Ex. column becomes a value column:
+#: measured on US20250289792A1, whose 104 readings contained 49 copies of the
+#: example number read as a "potency" value with the target ``Ex.``.
+_BARE_DESIGNATION_HEADER_RE = re.compile(
+    r"^(?:ex\.?|example(?:\s*(?:no\.?|#|number))?|no\.?|"
+    r"compound(?:\s*(?:no\.?|#|number|id))?|cmpd|cpd|code|"
+    r"编号|实施例(?:编号)?|化合物(?:编号)?)$",
+    re.IGNORECASE,
 )
 _ASSAY_HEADER_RE = re.compile(r"\b(?:FLIPR|HTRF|IP1|assay)\b|arrestin", re.IGNORECASE)
 #: Data rows one refused-table task carries. Two rows per task turned a single
@@ -117,9 +138,14 @@ class _TableLayout:
     columns: list[_HeaderColumn]
     data_rows: list[list[str]]
     pairs: list[tuple[int, int]]
+    #: True when the "header" row was really the table's first data row: a
+    #: headerless grade table prints ``| 2 | A |`` as its first line, and the
+    #: reader promotes that line to the header because a Markdown table has no
+    #: other place to put column names. The row is a reading, not a label.
+    header_is_data: bool = False
 
 
-def _is_activity_table(table_md: str) -> bool:
+def _is_activity_table(table_md: str, legend: Mapping[str, str] | None = None) -> bool:
     """Return whether a Markdown table contains activity signals.
 
     A table is eligible when its first rows contain an activity header or any
@@ -130,9 +156,14 @@ def _is_activity_table(table_md: str) -> bool:
     if len(rows) < 2 or not any(_TABLE_SEPARATOR_RE.match(row) for row in rows[1:3]):
         return False
     sample = _normalize_table_markup("\n".join(rows[:5]))
-    return bool(
-        _ACTIVITY_HEADER_RE.search(sample) or _ACTIVITY_VALUE_RE.search(table_md)
-    )
+    if _ACTIVITY_HEADER_RE.search(sample) or _ACTIVITY_VALUE_RE.search(table_md):
+        return True
+    # A headerless grade table states no endpoint and prints only letters, so
+    # neither probe fires. Its legend is the evidence that it is an activity
+    # table: the caller passes the same map it will read the grades with.
+    if not legend:
+        return False
+    return _graded_table_metric(table_md, legend) is not None
 
 
 #: Table families that are never activity tables, whatever else they mention.
@@ -297,8 +328,77 @@ def _is_header_band_row(row: Sequence[str]) -> bool:
     return not any(_STANDALONE_VALUE_RE.match(cell.strip()) for cell in cells)
 
 
-def _read_table_layout(table_md: str) -> _TableLayout | None:
-    """Flatten one Markdown table into header columns, pairs and data rows."""
+def _graded_table_metric(table_md: str, legend: Mapping[str, str]) -> str | None:
+    """Name the endpoint of a headerless grade table, or ``None``.
+
+    ``KR20250121245A`` p35 and ``WO2025163462A1`` p55 print a potency table as
+    two headerless columns — ``| 2 | A |`` — and define the grades in the legend
+    above it (``A: IC50 < 500 nM, ...``). The table states no endpoint, so the
+    legend's metric is the only thing that says what an ``A`` measured.
+
+    The legend is accepted only when it bounds an endpoint (a mobile-phase
+    ``A: water with 0.1% formic acid`` defines no grade) and when *every* value
+    cell is one of its symbols: a stray cell means this is not that table, and a
+    guess here would attach the wrong endpoint to a reading. Returns the metric;
+    the grade vocabulary itself still comes from the caller's legend map.
+    """
+    if not legend:
+        return None
+    rows = [_split_pipe_row(line) for line in table_md.splitlines() if line.strip()]
+    rows = [row for row in rows if row]
+    separator_index = next(
+        (
+            index
+            for index, row in enumerate(rows)
+            if _TABLE_SEPARATOR_RE.match("|" + "|".join(row) + "|")
+        ),
+        None,
+    )
+    if separator_index is None or separator_index == 0 or len(rows[0]) != 2:
+        return None
+    values = [
+        row[1].strip()
+        for row in rows[separator_index + 1 :]
+        if len(row) == 2 and row[1].strip()
+    ]
+    if not values:
+        return None
+    # Most cells must be legend symbols. One damaged cell (``KR20250121245A``
+    # p35 prints two grades as ``8``) must not discard the whole table: the
+    # damaged rows abstain individually in the parser, which is what the printed
+    # page supports. Requiring a plain majority keeps a table whose value column
+    # is something else entirely out.
+    graded = sum(1 for value in values if value in legend)
+    if graded * 2 <= len(values):
+        return None
+    # Every legend entry of one graded table names the same endpoint; a legend
+    # that mixes endpoints cannot say what a single grade column measured.
+    metrics = {
+        found[0]
+        for description in legend.values()
+        if (found := _metric_of_cell(description)) is not None
+    }
+    if len(metrics) != 1:
+        return None
+    return metrics.pop()
+
+
+def _read_table_layout(
+    table_md: str,
+    *,
+    grade_metric: str | None = None,
+    grade_symbols: frozenset[str] = frozenset(),
+) -> _TableLayout | None:
+    """Flatten one Markdown table into header columns, pairs and data rows.
+
+    ``grade_metric`` names the endpoint a *graded* table reports. A machine-
+    translated KR/WO potency table prints its compound numbers and its grade
+    letters (``A``/``B``/``C``) in two headerless columns and states what the
+    grades mean in a legend on the same page (``A: IC50 < 500 nM, ...``): the
+    table itself names no endpoint, so without the legend every reading in it is
+    unreadable. The caller passes the legend's metric only after checking that
+    every value cell is one of that legend's symbols.
+    """
     rows = [_split_pipe_row(line) for line in table_md.splitlines() if line.strip()]
     rows = [row for row in rows if row]
     separator_index = next(
@@ -352,6 +452,7 @@ def _read_table_layout(table_md: str) -> _TableLayout | None:
     title_rows = head_rows[:-1]
 
     columns: list[_HeaderColumn] = []
+    header_is_data = False
     for index in range(len(primary)):
         band_cells = [row[index] for row in band_rows if index < len(row)]
         title_cells = [row[index] for row in title_rows if index < len(row)]
@@ -359,16 +460,39 @@ def _read_table_layout(table_md: str) -> _TableLayout | None:
         unit = ""
         header_target: str | None = None
         metric_source = "primary"
-        for source, cell in (
-            ("primary", filled_primary[index] if index < len(filled_primary) else ""),
+        # The column's own header cell names its endpoint; only when it names
+        # none may a band/title cell speak for the column. A spanning title names
+        # the *assay* and may list several endpoints in parentheses
+        # (``... Potency (pEC5o) and Binding Affinity (pKd)``): read first, it
+        # donated ``pKd`` to the ``pEC50`` column, so US20250289792A1 recorded
+        # five pEC50 values as pKd.
+        # Order: the column's own cell, the header band printed under the
+        # separator, the span-filled primary cell, and only then the title. The
+        # band outranks the filled cell because a spanning assay title fills
+        # every column identically, and a table that prints its real endpoint row
+        # below the separator (``Ex. | pEC50 | pKd``) was otherwise read as one
+        # metric repeated per column.
+        metric_candidates = [
+            ("primary", primary[index].strip()),
             *(("band", cell) for cell in band_cells),
+            ("primary", filled_primary[index] if index < len(filled_primary) else ""),
             *(("title", cell) for cell in title_cells),
-        ):
+        ]
+        for source, cell in metric_candidates:
             found = _metric_of_cell(cell)
             if found is not None:
                 metric, unit, header_target = found
                 metric_source = source
                 break
+        # ``Ex.`` under a spanning assay title is the designation column, not a
+        # value column: the reading's label is already that cell.
+        bare_designation = any(
+            _BARE_DESIGNATION_HEADER_RE.fullmatch(cell.strip())
+            for cell in [primary[index], *band_cells]
+            if cell and cell.strip()
+        )
+        if bare_designation:
+            metric, unit, header_target = None, "", None
         label_text = " ".join(
             part.strip() for part in [primary[index], *band_cells] if part.strip()
         )
@@ -392,13 +516,45 @@ def _read_table_layout(table_md: str) -> _TableLayout | None:
                 metric=metric,
                 unit=unit,
                 target=_clean_target(target) if (metric and target) else None,
-                is_label=bool(_LABEL_HEADER_RE.search(label_text)) and metric is None,
+                is_label=bare_designation
+                or (bool(_LABEL_HEADER_RE.search(label_text)) and metric is None),
             )
         )
 
     metric_columns = [column for column in columns if column.metric]
-    if not metric_columns:
-        return None
+    if not metric_columns and grade_metric:
+        # A legend-graded table: the single non-label column carries the grades
+        # the legend defines, so that column's metric is the legend's endpoint.
+        # Only a table with exactly one candidate column qualifies; a second
+        # unresolved column means the header is lost, not merely unnamed.
+        # A headerless table names no column, so nothing is marked as a label
+        # yet: the designation sits in the first column and the grades in the
+        # next one. Requiring exactly two columns keeps this to the printed
+        # shape rather than any unheaded table.
+        if len(columns) != 2:
+            return None
+        candidate_indexes = [1]
+        # Column 0 holds the compound designations and is the label; the grade
+        # column is the value. The promoted header row was the first reading,
+        # so it returns to the data rows below.
+        source = columns[candidate_indexes[0]]
+        columns = [
+            _HeaderColumn(
+                index=column.index,
+                text=column.text,
+                metric=grade_metric if index == source.index else None,
+                unit=column.unit,
+                target=column.target,
+                is_label=index != source.index,
+            )
+            for index, column in enumerate(columns)
+        ]
+        metric_columns = [columns[source.index]]
+        # A table whose first line was really its first reading prints a grade
+        # there (``| 2 | A |``). One whose first line is a damaged header prints
+        # something else (``KR20250121245A`` p35: ``| 京 | (1) |``), and folding
+        # that back would invent a row.
+        header_is_data = primary[1].strip() in grade_symbols
     label_columns = [column.index for column in columns if column.is_label] or [0]
     pairs = [
         (
@@ -410,22 +566,42 @@ def _read_table_layout(table_md: str) -> _TableLayout | None:
         )
         for column in metric_columns
     ]
+    data_rows = [row for row in rest[band:] if row]
+    if header_is_data:
+        data_rows = [primary, *data_rows]
     return _TableLayout(
         columns=columns,
-        data_rows=[row for row in rest[band:] if row],
+        data_rows=data_rows,
         pairs=pairs,
+        header_is_data=header_is_data,
     )
+
+
+def _is_positive_control_label(value: str) -> bool:
+    """Whether a cell names the semantic role "measured reference control".
+
+    A control row carries a real measurement but no compound identity. The
+    label list lives in configuration so a new filing's spelling is a settings
+    edit plus a regression case, not a parser change; the reading still stays
+    ``reference_type="unresolved"`` because a control is not a minted compound.
+    """
+    from mbforge.foundation.config import load_patent_rules
+
+    return value.strip().casefold() in {
+        label.casefold() for label in load_patent_rules().positive_control_labels
+    }
 
 
 def _is_row_label(value: str) -> bool:
     """Return whether a cell is a compound designation a value can attach to."""
+    from mbforge.foundation.config import load_patent_rules
+
     stripped = value.strip()
-    if not stripped or len(stripped) > 32:
+    if not stripped or len(stripped) > load_patent_rules().row_label_max_chars:
         return False
     if _QUALITATIVE_CELL_RE.fullmatch(stripped):
         return False
-    # CN120943813A p95 prints a measured positive control without a numeric label.
-    if stripped == "阳参化合物":
+    if _is_positive_control_label(stripped):
         return True
     from mbforge.domain.patent import designation_key
 
@@ -530,9 +706,18 @@ class _CellCoverage:
     unreadable: int
 
 
-def _classify_cells(table_md: str) -> _CellCoverage:
+def _classify_cells(
+    table_md: str, legend: Mapping[str, str] | None = None
+) -> _CellCoverage:
     """Sort one table's value cells into the readings it can and cannot yield."""
-    layout = _read_table_layout(table_md)
+    resolved_legend = dict(extract_qualitative_legend(table_md))
+    if legend:
+        resolved_legend.update(legend)
+    layout = _read_table_layout(
+        table_md,
+        grade_metric=_graded_table_metric(table_md, resolved_legend),
+        grade_symbols=frozenset(resolved_legend),
+    )
     if layout is None:
         return _CellCoverage(0, 0, 0, 0)
     expected = no_designation = ambiguous_value = unreadable = 0
@@ -595,13 +780,17 @@ def _parse_simple_activity_table(
     # it on first call rather than at module load.
     from mbforge.service.pipeline.activity.extraction import _build_activity_record
 
-    layout = _read_table_layout(table_md)
-    if layout is None:
-        return []
-    metrics = {column.index: column for column in layout.columns if column.metric}
     resolved_legend = dict(extract_qualitative_legend(table_md))
     if legend:
         resolved_legend.update(legend)
+    layout = _read_table_layout(
+        table_md,
+        grade_metric=_graded_table_metric(table_md, resolved_legend),
+        grade_symbols=frozenset(resolved_legend),
+    )
+    if layout is None:
+        return []
+    metrics = {column.index: column for column in layout.columns if column.metric}
 
     records: list[ActivityRecord] = []
     for row_idx, row in enumerate(layout.data_rows):
@@ -684,7 +873,9 @@ def _parse_simple_activity_table(
 
 
 def _simple_activity_table_is_complete(
-    table_md: str, records: list[ActivityRecord]
+    table_md: str,
+    records: list[ActivityRecord],
+    legend: Mapping[str, str] | None = None,
 ) -> bool:
     """Return whether every declared activity cell was parsed deterministically.
 
@@ -696,7 +887,7 @@ def _simple_activity_table_is_complete(
     and reported by :func:`_table_cell_gaps` instead of withholding the rows
     that were read.
     """
-    coverage = _classify_cells(table_md)
+    coverage = _classify_cells(table_md, legend)
     return (
         coverage.expected > 0
         and coverage.expected == len(records)
@@ -704,9 +895,11 @@ def _simple_activity_table_is_complete(
     )
 
 
-def _table_cell_gaps(table_md: str) -> dict[str, int]:
+def _table_cell_gaps(
+    table_md: str, legend: Mapping[str, str] | None = None
+) -> dict[str, int]:
     """Return the cells a table leaves out, by the reason they were left out."""
-    coverage = _classify_cells(table_md)
+    coverage = _classify_cells(table_md, legend)
     return {
         "no_designation": coverage.no_designation,
         "ambiguous_value": coverage.ambiguous_value,

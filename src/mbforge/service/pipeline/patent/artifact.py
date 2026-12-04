@@ -35,7 +35,6 @@ class PatentFactsArtifact(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     doc_id: str
-    run_id: str
     revision: int = 0
     """Committed snapshot revision this projection was written for (0 = legacy)."""
     projection_status: Literal["current", "pending", "legacy"] | None = None

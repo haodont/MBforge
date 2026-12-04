@@ -39,8 +39,6 @@ export interface UseMoleculeLibraryResult {
   sort: MoleculeSort
   pagination: MoleculePagination
   viewMode: MoleculeViewMode
-  selectedIds: Set<string>
-  matchingIds?: string[]
   sourceTypeOptions: string[]
   sourceDocOptions: string[]
 
@@ -49,13 +47,6 @@ export interface UseMoleculeLibraryResult {
   setSort: (sort: MoleculeSort) => void
   setPagination: React.Dispatch<React.SetStateAction<MoleculePagination>>
   setViewMode: (mode: MoleculeViewMode) => void
-  toggleSelection: (molId: string) => void
-  selectRange: (startId: string, endId: string) => void
-  selectCurrentPage?: () => void
-  selectAllResults?: () => void
-  selectAll: () => void
-  clearSelection: () => void
-  refresh: () => void
 }
 
 const VIEW_MODE_KEY = 'mbforge_molecule_view_mode'
@@ -77,7 +68,6 @@ export function useMoleculeLibrary(libraryRoot: string | null): UseMoleculeLibra
     const saved = localStorage.getItem(VIEW_MODE_KEY)
     return saved === 'card' ? 'card' : 'table'
   })
-  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
 
   useEffect(() => {
     const timer = setTimeout(() => setDebouncedQuery(query), 250)
@@ -128,12 +118,11 @@ export function useMoleculeLibrary(libraryRoot: string | null): UseMoleculeLibra
     [pagination.page, pagination.pageSize, filters, sort, debouncedQuery],
   )
 
-  const { data, isPending, isFetching, isError, error: queryError, refetch } =
+  const { data, isPending, isFetching, isError, error: queryError } =
     useMoleculePage(libraryRoot, params)
 
   const molecules = useMemo(() => data?.items ?? [], [data])
   const totalCount = data?.total ?? 0
-  const matchingIds = useMemo(() => data?.matching_ids ?? [], [data])
   const sourceTypeOptions = data?.source_types ?? []
   const sourceDocOptions = data?.source_docs ?? []
   const loading = Boolean(libraryRoot) && (isPending || isFetching)
@@ -142,49 +131,6 @@ export function useMoleculeLibrary(libraryRoot: string | null): UseMoleculeLibra
       ? queryError.message
       : '加载分子失败'
     : null
-
-  const refresh = useCallback(() => {
-    void refetch()
-  }, [refetch])
-
-  const toggleSelection = useCallback((molId: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev)
-      if (next.has(molId)) next.delete(molId)
-      else next.add(molId)
-      return next
-    })
-  }, [])
-
-  const selectRange = useCallback((startId: string, endId: string) => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev)
-      const startIdx = molecules.findIndex((m) => m.mol_id === startId)
-      const endIdx = molecules.findIndex((m) => m.mol_id === endId)
-      if (startIdx === -1 || endIdx === -1) return prev
-      const [low, high] = startIdx < endIdx ? [startIdx, endIdx] : [endIdx, startIdx]
-      for (let i = low; i <= high; i++) {
-        next.add(molecules[i].mol_id)
-      }
-      return next
-    })
-  }, [molecules])
-
-  const selectCurrentPage = useCallback(() => {
-    setSelectedIds((prev) => {
-      const next = new Set(prev)
-      molecules.forEach((m) => next.add(m.mol_id))
-      return next
-    })
-  }, [molecules])
-
-  const selectAllResults = useCallback(() => {
-    setSelectedIds(new Set(matchingIds))
-  }, [matchingIds])
-
-  const clearSelection = useCallback(() => {
-    setSelectedIds(new Set())
-  }, [])
 
   return {
     molecules,
@@ -197,8 +143,6 @@ export function useMoleculeLibrary(libraryRoot: string | null): UseMoleculeLibra
     sort,
     pagination,
     viewMode,
-    selectedIds,
-    matchingIds,
     sourceTypeOptions,
     sourceDocOptions,
     setQuery,
@@ -206,12 +150,5 @@ export function useMoleculeLibrary(libraryRoot: string | null): UseMoleculeLibra
     setSort,
     setPagination,
     setViewMode,
-    toggleSelection,
-    selectRange,
-    selectCurrentPage,
-    selectAllResults,
-    selectAll: selectAllResults,
-    clearSelection,
-    refresh,
   }
 }

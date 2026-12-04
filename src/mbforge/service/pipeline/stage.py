@@ -27,8 +27,8 @@ from typing import Any, ClassVar, Literal, Protocol, runtime_checkable
 __all__ = [
     "DEPS",
     "ORDER",
-    "PipelineErrorCode",
     "REGISTRY",
+    "PipelineErrorCode",
     "StageExecutor",
     "StageResult",
     "dependencies",
@@ -122,6 +122,10 @@ class StageExecutor(Protocol):
     """
 
     name: ClassVar[str]
+    #: Whether the runner must rebuild page/region state before this stage runs.
+    #: A stage that reads only evidence rows and candidates sets this False so a
+    #: per-node run does not open the source PDF it will never read.
+    needs_pages: ClassVar[bool]
 
     def execute(self, ctx: Any) -> StageResult: ...
 

@@ -10,7 +10,6 @@ interface MoleculeDetailDrawerProps {
   open: boolean
   libraryRoot: string | null
   onClose: () => void
-  onSaved?: () => void
 }
 
 export default function MoleculeDetailDrawer({
@@ -18,7 +17,6 @@ export default function MoleculeDetailDrawer({
   open,
   libraryRoot,
   onClose,
-  onSaved,
 }: MoleculeDetailDrawerProps) {
   const { openTab } = useAppContext()
 
@@ -64,7 +62,6 @@ export default function MoleculeDetailDrawer({
       <MoleculeDetailPanel
         molecule={molecule}
         libraryRoot={libraryRoot}
-        onSaved={onSaved}
         onOpenPdf={handleOpenPdf}
       />
     </Modal>

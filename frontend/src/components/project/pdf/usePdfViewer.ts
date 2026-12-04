@@ -1,35 +1,33 @@
 /**
- * PDF viewer hook — thin façade composing four focused hooks:
+ * PDF viewer hook — thin façade composing three focused hooks:
  *
  * - usePdfNavigation — page index, zoom, scroll-to-detection, keyboard/wheel,
- *                      page-render state (pageInfo, currentPageDataUrl, text
- *                      items, PDF URL/scroll container, derived UI overlay).
+ *                      page-render state (pageInfo, text items, PDF URL/scroll
+ *                      container).
  * - usePdfOverlay   — the single SQL-backed request that seeds both the OCR
  *                      layout blocks and every page's molecule bboxes.
- * - usePdfDetections — detection map behaviour, save flow, and the
- *                      ``selectedDetection`` overlay state cross-cut across
- *                      detect/recognize/keyboard/wheel/jump.
- * - usePdfOcr        — OCR panel toggle, recognition run, cache clearing.
+ * - usePdfDetections — the overlay selection and the ROI-text enrichment of
+ *                      the rows that request returned.
  *
- * The façade owns ``confidenceThreshold``, the overlay data (``ocrBlocks`` /
- * ``pageDetections``), snapshot persistence (spans every sub-hook), and the
+ * The façade owns the overlay data (``ocrBlocks`` / ``pageDetections``), the
+ * overlay toggles, snapshot persistence (spans every sub-hook), and the
  * keyboard/wheel/jump wrappers that drop the selected overlay on page change.
- * Callers continue to destructure the same single object.
+ * Recognition and correction run through capabilities; nothing here writes.
  */
 
 import { useCallback, useEffect, useState } from 'react'
 import type { ExtractionResult } from '@/types'
 import type { OcrBlock } from '@/api/http/pdf'
+import type { DocumentEntry } from '@/types'
 import { usePdfNavigation } from './usePdfNavigation'
 import { usePdfDetections } from './usePdfDetections'
-import { usePdfOcr } from './usePdfOcr'
 import { usePdfOverlay } from './usePdfOverlay'
 import { loadPersistedViewerState, viewerSnapshots } from './viewerSnapshots'
 
-export { clearViewerSnapshot } from './usePdfDetections'
+export { clearViewerSnapshot } from './viewerSnapshots'
 
 export function usePdfViewer(
-  doc: import('@/types').DocumentEntry,
+  doc: DocumentEntry,
   libraryRoot: string,
   viewerKey = doc.doc_id,
   initialPage?: number,
@@ -37,13 +35,11 @@ export function usePdfViewer(
   const saved = viewerSnapshots.get(viewerKey)
   const persisted = loadPersistedViewerState(doc.doc_id)
 
-  // Confidence threshold — UI filter for visible detections. Owned by the
-  // façade because no other hook consults or mutates it.
-  const [confidenceThreshold, setConfidenceThreshold] = useState(0.3)
   const [showMoleculeOverlay, setShowMoleculeOverlay] = useState(
     persisted?.showMoleculeOverlay ?? true,
   )
   const [showOcrOverlay, setShowOcrOverlay] = useState(persisted?.showOcrOverlay ?? true)
+  const [selectedOcrIndex, setSelectedOcrIndex] = useState<number | null>(null)
 
   // Overlay data — seeded from the snapshot and refreshed by the single
   // document overlay request.
@@ -61,7 +57,6 @@ export function usePdfViewer(
           currentPage: saved.currentPage,
           pdfScale: saved.pdfScale,
           showTextLayer: saved.showTextLayer,
-          showTextPanel: saved.showTextPanel,
         }
       : persisted
         ? {
@@ -84,7 +79,7 @@ export function usePdfViewer(
     [],
   )
 
-  const { isLoadingOverlay } = usePdfOverlay({
+  usePdfOverlay({
     doc,
     libraryRoot,
     absDocPath: navigation.absDocPath,
@@ -96,41 +91,22 @@ export function usePdfViewer(
   })
 
   const detections = usePdfDetections({
-    doc,
-    libraryRoot,
     viewerKey,
     currentPage: navigation.currentPage,
-    currentPageDataUrl: navigation.currentPageDataUrl,
-    pageInfo: navigation.pageInfo,
     pageTextItems: navigation.pageTextItems,
     enrichResults: navigation.enrichResults,
     pageDetections,
     setPageDetections,
   })
 
-  const ocr = usePdfOcr({
-    doc,
-    libraryRoot,
-    initialShowOcrPanel: saved?.showOcrPanel,
-    currentPage: navigation.currentPage,
-    currentPageDataUrl: navigation.currentPageDataUrl,
-    pageInfo: navigation.pageInfo,
-    setPageDetections,
-    setIsDetecting: detections.setIsDetecting,
-    setSelectedDetection: detections.setSelectedDetection,
-    enrichResults: navigation.enrichResults,
-  })
-
-  // Snapshot persistence — mirror every persisted UI field + the detection
-  // map into a small LRU keyed by viewerKey so reopening a document restores
-  // its scroll position, zoom, panels, and detections.
+  // Snapshot persistence — mirror the persisted UI fields and the detection map
+  // into a small LRU keyed by viewerKey so reopening a document restores its
+  // scroll position, zoom, panels, and detections.
   useEffect(() => {
     viewerSnapshots.set(viewerKey, {
       currentPage: navigation.currentPage,
       pdfScale: navigation.pdfScale,
       showTextLayer: navigation.showTextLayer,
-      showTextPanel: navigation.showTextPanel,
-      showOcrPanel: ocr.showOcrPanel,
       selectedDetection: detections.selectedDetection,
       pageDetections: Array.from(pageDetections.entries()),
       ocrBlocks,
@@ -140,16 +116,13 @@ export function usePdfViewer(
     navigation.currentPage,
     navigation.pdfScale,
     navigation.showTextLayer,
-    navigation.showTextPanel,
-    ocr.showOcrPanel,
     ocrBlocks,
     detections.selectedDetection,
     pageDetections,
   ])
 
   // Wrap the navigation handlers that change the current page so they also
-  // clear the selected detection. The original hook had this inline; lifted
-  // to the façade so neither sub-hook owns the cross-cutting state.
+  // clear the selected detection.
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent<HTMLDivElement>) => {
       navigation.handleKeyDown(e)
@@ -173,42 +146,28 @@ export function usePdfViewer(
   const currentDetections = pageDetections.get(navigation.currentPage) || []
 
   return {
-    // confidence threshold
-    confidenceThreshold, setConfidenceThreshold,
     // navigation state
     currentPage: navigation.currentPage, setCurrentPage: navigation.setCurrentPage,
     pdfScale: navigation.pdfScale, setPdfScale: navigation.setPdfScale,
     pdfPageCount: navigation.pdfPageCount,
     showTextLayer: navigation.showTextLayer, setShowTextLayer: navigation.setShowTextLayer,
-    showTextPanel: navigation.showTextPanel, setShowTextPanel: navigation.setShowTextPanel,
     showMoleculeOverlay, setShowMoleculeOverlay,
     showOcrOverlay, setShowOcrOverlay,
     pageJumpInput: navigation.pageJumpInput, setPageJumpInput: navigation.setPageJumpInput,
     // scroll container / page-render state
     pdfUrl: navigation.pdfUrl, pdfLoading: navigation.pdfLoading, pdfScrollRef: navigation.pdfScrollRef,
     pageInfo: navigation.pageInfo, pageInfoRef: navigation.pageInfoRef,
-    currentPageDataUrl: navigation.currentPageDataUrl,
-    pageTextItems: navigation.pageTextItems,
-    // OCR
-    ocrBlocks, setOcrBlocks,
-    showOcrPanel: ocr.showOcrPanel, setShowOcrPanel: ocr.setShowOcrPanel,
-    selectedOcrIndex: ocr.selectedOcrIndex, setSelectedOcrIndex: ocr.setSelectedOcrIndex,
-    isLoadingOcr: isLoadingOverlay,
-    // detections
-    pageDetections, setPageDetections,
-    isDetecting: detections.isDetecting,
+    // overlays
+    ocrBlocks,
+    selectedOcrIndex, setSelectedOcrIndex,
     selectedDetection: detections.selectedDetection, setSelectedDetection: detections.setSelectedDetection,
+    // overlay data, for section-level consumers
+    pageDetections,
     // derived
-    currentDetections, currentTextItems: navigation.currentTextItems,
-    currentTextTotal: navigation.currentTextTotal,
-    hasTextLayer: navigation.hasTextLayer, canDetect: navigation.canDetect,
+    currentDetections,
+    hasTextLayer: navigation.hasTextLayer,
     // handlers
-    handleDetectPage: detections.handleDetectPage,
-    handleRecognizePage: ocr.handleRecognizePage,
-    handleClearDetectionCache: ocr.handleClearDetectionCache,
-    handleSaveMolecule: detections.handleSaveMolecule,
     handlePageRendered: navigation.handlePageRendered,
-    handleImageReady: navigation.handleImageReady,
     handlePageCount: navigation.handlePageCount,
     handleTextContent: navigation.handleTextContent,
     handleZoomIn: navigation.handleZoomIn,
@@ -221,6 +180,4 @@ export function usePdfViewer(
   }
 }
 
-// Re-export the detection type for any callers that historically pulled it
-// from this module.
 export type { ExtractionResult }

@@ -35,7 +35,7 @@ p {
 }
 
 ::selection {
-  background: var(--accent-muted);
+  background: var(--selection-bg);
   color: var(--text-primary);
 }
 

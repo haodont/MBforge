@@ -68,7 +68,7 @@ describe('TaskRow', () => {
     const nowSec = Math.floor(now / 1000)
     return {
       id: 't1',
-      run_id: 'r1',
+      job_id: 'job-1',
       doc_id: 'doc-1',
       file_path: '/tmp/test.pdf',
       status: 'pending',

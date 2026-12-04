@@ -53,6 +53,24 @@ def test_select_text_blocks_keeps_only_overlapping_non_empty_regions() -> None:
     assert truncated is False
 
 
+def test_select_text_blocks_carries_table_cell_confidence() -> None:
+    cells = [
+        {
+            "row": 0,
+            "column": 0,
+            "text": "Compound",
+            "confidence": 0.94,
+            "source": "cell",
+        }
+    ]
+    region = _region("table", [10, 10, 100, 50], "| Compound |", kind="table")
+    region["table_cells"] = cells
+
+    blocks, _truncated = select_text_blocks([region])
+
+    assert blocks[0]["table_cells"] == cells
+
+
 def test_select_text_blocks_rejects_a_reversed_region() -> None:
     with pytest.raises(ValidationError):
         select_text_blocks([], region=[100, 100, 10, 10])

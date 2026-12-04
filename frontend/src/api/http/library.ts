@@ -1,6 +1,6 @@
 /** Library API — unified document library. */
 
-import { apiUrl, httpGet, httpGetText, httpPost, httpPostBlob, httpFetch, invokeWithError } from './_utils'
+import { apiUrl, httpFetch, httpGet, httpGetText, httpPost, invokeWithError } from './_utils'
 import { AppError, ErrorCode } from '@/utils/errors'
 
 // ── Types ───────────────────────────────────────────
@@ -12,6 +12,20 @@ export interface DocumentInfo {
   page_count: number
   status: string
   created_at: string
+  language: string
+  has_text_layer: boolean | null
+  family_of: string
+  family_keys: string
+}
+
+/** What `POST /library/documents/import` returns for one uploaded PDF. */
+export interface ImportedDocument {
+  doc_id: string
+  title: string
+  file_name: string
+  status: string
+  /** Null when `ingest.auto_enqueue_on_import` is disabled or enqueueing failed. */
+  job_id: string | null
 }
 
 export interface DocumentEvidenceItem {
@@ -34,6 +48,15 @@ export interface DocumentEvidenceItem {
   /** Line index inside the paragraph, and that line's left-edge depth. */
   paragraph_line: number
   indent_level: number
+}
+
+export interface EvidenceLocation {
+  evidence_id: string
+  doc_id: string
+  page: number
+  bbox: [number, number, number, number]
+  kind: string
+  category: string
 }
 
 export interface PatentFactsSection {
@@ -159,7 +182,6 @@ export interface PatentFactsIssue {
 
 export interface PatentFactsArtifact {
   doc_id: string
-  run_id: string
   revision?: number
   projection_status?: 'current' | 'pending' | 'legacy' | null
   sections: PatentFactsSection[]
@@ -193,108 +215,55 @@ export async function getLibraryStatus(): Promise<LibraryStatus> {
 
 // ── Documents ───────────────────────────────────────
 
-export async function importDocument(
-  file: File,
-  title?: string,
-  onProgress?: (percent: number) => void,
-): Promise<{ success: boolean; document?: DocumentInfo; run_id?: string }> {
-  const fd = new FormData()
-  fd.append('file', file, file.name)
-  if (title) fd.append('title', title)
-
-  const resp = onProgress && typeof XMLHttpRequest !== 'undefined'
-    ? await new Promise<{ success: boolean; document?: DocumentInfo; run_id?: string; error?: string; detail?: string; error_code?: string }>((resolve, reject) => {
-        const request = new XMLHttpRequest()
-        request.open('POST', apiUrl('/library/import'))
-        request.upload.onprogress = (event) => {
-          if (event.lengthComputable) onProgress(Math.round((event.loaded / event.total) * 100))
-        }
-        request.onload = () => {
-          let body: { success: boolean; document?: DocumentInfo; run_id?: string; error?: string; detail?: string; error_code?: string } | null
-          try {
-            body = JSON.parse(request.responseText) as { success: boolean; document?: DocumentInfo; run_id?: string; error?: string; detail?: string; error_code?: string }
-          } catch {
-            body = null
-          }
-          if (request.status >= 400) {
-            const message = body?.error ?? body?.detail ?? `Import failed (HTTP ${request.status})`
-            reject(body?.error_code === 'duplicate_filename'
-              ? new AppError(ErrorCode.ApiError, message, { context: { backend_code: body.error_code } })
-              : new Error(message))
-            return
-          }
-          if (body === null) {
-            reject(new Error('Invalid import response'))
-            return
-          }
-          resolve(body)
-        }
-        request.onerror = () => reject(new Error('Import request failed'))
-        request.send(fd)
-      })
-    : await httpFetch<{ success: boolean; document?: DocumentInfo; run_id?: string; error?: string; detail?: string }>(
-        '/library/import', { method: 'POST', body: fd },
-      )
-
-  if (!resp.success) throw new Error(resp.error || resp.detail || 'Import failed')
-  onProgress?.(100)
-  return resp
-}
-
 export async function listDocuments(): Promise<{ documents: DocumentInfo[] }> {
   return invokeWithError(() =>
     httpPost('/api/v1/library/documents', {})
   )
 }
 
+/**
+ * Delete documents: stored PDF, artifacts, SQL rows and their jobs.
+ *
+ * Irreversible — the readings a document owns go with it. The caller confirms
+ * with the person first; a live job is cancelled server-side before the rows
+ * are removed.
+ */
 export async function deleteDocuments(
-  docIds: string[]
-): Promise<{ success: boolean; deleted: number }> {
-  return invokeWithError(() =>
-    httpPost('/api/v1/library/documents/delete', { doc_ids: docIds })
+  docIds: string[],
+  libraryRoot: string,
+): Promise<{ deleted: number; doc_ids: string[] }> {
+  return invokeWithError(
+    () => httpPost('/api/v1/library/documents/delete', {
+      library_root: libraryRoot,
+      doc_ids: docIds,
+    }),
+    ErrorCode.Unknown,
   )
 }
 
-/** Download all readings and their source evidence for the selected documents. */
-export async function exportStructureActivity(docIds: string[], libraryRoot: string): Promise<void> {
-  const blob = await httpPostBlob('/api/v1/activities/export', {
-    doc_ids: docIds,
-    library_root: libraryRoot,
-  })
-  const url = URL.createObjectURL(blob)
-  const anchor = document.createElement('a')
-  anchor.href = url
-  anchor.download = 'structure-activity.zip'
-  document.body.appendChild(anchor)
-  try {
-    anchor.click()
-  } finally {
-    anchor.remove()
-    window.setTimeout(() => URL.revokeObjectURL(url), 0)
-  }
-}
-
-export async function updateMoleculeEvidence(
-  docId: string,
-  evidenceId: string,
-  name: string,
-  smiles: string,
-): Promise<{ success: boolean; evidence_id: string }> {
-  return invokeWithError(() =>
-    httpPost(`/api/v1/library/documents/${encodeURIComponent(docId)}/evidence/${encodeURIComponent(evidenceId)}/molecule`, {
-      name,
-      smiles,
-    })
-  )
-}
-
-// ── Configuration ───────────────────────────────────
-
-export async function configureLibrary(
-  root: string
-): Promise<{ success: boolean; root?: string; error?: string }> {
-  return invokeWithError(() =>
-    httpPost('/api/v1/library/configure', { root })
+/**
+ * Upload a PDF into the active library and queue its first pipeline run.
+ *
+ * The browser holds the bytes, so this is a multipart POST rather than a
+ * capability invoke; the agent's `import_pdf` capability imports an existing
+ * library path instead. The backend owns validation, content addressing and the
+ * enqueue decision (`ingest.auto_enqueue_on_import`).
+ */
+export async function importDocument(
+  file: File,
+  libraryRoot: string,
+  title = '',
+): Promise<ImportedDocument> {
+  const form = new FormData()
+  form.append('file', file)
+  form.append('library_root', libraryRoot)
+  if (title) form.append('title', title)
+  return invokeWithError(
+    () => httpFetch<ImportedDocument>('/api/v1/library/documents/import', {
+      method: 'POST',
+      body: form,
+    }),
+    ErrorCode.Unknown,
   )
 }
 
@@ -317,18 +286,6 @@ export async function fetchDocumentMarkdown(
   try {
     const text = await httpGetText(artifactUrl(`/documents/${encodeURIComponent(docId)}/markdown`, libraryRoot))
     return { ok: true, text }
-  } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) }
-  }
-}
-
-export async function fetchReportJson(
-  docId: string,
-  libraryRoot: string
-): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> {
-  try {
-    const data = await httpGet<unknown>(artifactUrl(`/documents/${encodeURIComponent(docId)}/report`, libraryRoot))
-    return { ok: true, data }
   } catch (e) {
     return { ok: false, error: e instanceof Error ? e.message : String(e) }
   }
@@ -382,19 +339,11 @@ export async function resolveDocumentEvidence(docId: string, evidenceId: string,
 }
 
 /**
- * Resolve many evidence ids in one request (bounded at 50 by the backend).
+ * Resolve a bare evidence id to its document page region.
  *
- * A per-compound view links several passages, and resolving them one by one would
- * issue one request per passage; unknown or foreign ids simply come back missing.
+ * The agent cites with a short `/e/<evidence_id>` link that carries no document,
+ * page or bbox; the viewer asks here instead of trusting a long URL.
  */
-export async function resolveDocumentEvidenceBatch(
-  docId: string,
-  evidenceIds: string[],
-  libraryRoot: string,
-): Promise<DocumentEvidenceItem[]> {
-  if (evidenceIds.length === 0) return []
-  return httpPost<DocumentEvidenceItem[]>(
-    artifactUrl(`/documents/${encodeURIComponent(docId)}/evidence/resolve`, libraryRoot),
-    { evidence_ids: evidenceIds.slice(0, 50) },
-  )
+export async function getEvidenceLocation(evidenceId: string, libraryRoot: string): Promise<EvidenceLocation> {
+  return httpGet<EvidenceLocation>(artifactUrl(`/evidence/${encodeURIComponent(evidenceId)}`, libraryRoot))
 }

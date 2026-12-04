@@ -1,31 +1,15 @@
-/** Barrel file — re-export all React Query hooks. */
+/** Barrel file — re-export the read-only React Query hooks. */
 
-export { useLibraryStatus, useConfigureLibrary } from './useLibraryStatus'
+export { useLibraryStatus } from './useLibraryStatus'
+export { useLlmSettings } from './useLlmSettings'
+export { useLlmCatalog, useLlmProviderCatalog } from './useLlmCatalog'
 export { useDocumentOverlay } from './useDocumentOverlay'
-export {
-  useExtractPdfMolecules,
-  useSavePageDetections,
-  useClearDetectionCacheForDoc,
-} from './usePdfDetection'
-export {
-  useDocuments,
-  useImportDocument,
-  useDeleteDocuments,
-} from './useDocuments'
+export { useDocuments } from './useDocuments'
 export {
   useIngestQueue,
-  useIngestStats,
   useWorkerStatus,
   useIngestLogs,
 } from './useIngestQueue'
-export {
-  useSettings,
-  useSaveSettings,
-  useLlmEnvConfig,
-  useBuildInfo,
-  useExportSettings,
-} from './useSettings'
-export { useCommonDirs } from './useCommonDirs'
 export { useDocsIndex, useDocsPage } from './useDocs'
 export {
   useDocumentMarkdown,
@@ -33,29 +17,18 @@ export {
   useDocumentEvidence,
 } from './useDocumentArtifacts'
 export {
-  useModels,
-  useModelsCacheDirInfo,
-  useRefreshResolvedPaths,
-  useDeleteModel,
-  useTestModel,
-  useDownloadModel,
-  useDownloadModelSubfile,
-} from './useModels'
-export { useReadinessDemoRun } from './useReadinessActions'
-export { useConfigDir } from './useConfigDir'
-export {
   useMoleculePage,
   useMolecule,
   useMoleculesByLocation,
   useMoleculeCorrections,
   useChemDescriptors,
-  useValidateSmiles,
   useSmilesToRdkitSvg,
-  useUpdateMolecule,
-  useBulkDeleteMolecules,
-  useBulkUpdateMoleculeStatus,
-  useUpdateMoleculeEvidence,
-  useChemValidateSmiles,
-  useMoleculeSearchBySmiles,
-  useAddMolecule,
 } from './useMolecules'
+export {
+  useReviewQueue,
+  useReviewStats,
+  useReviewItem,
+  useReviewHistory,
+  toQueueItems,
+} from './useReview'
+export { useEvidenceLocation } from './useEvidence'

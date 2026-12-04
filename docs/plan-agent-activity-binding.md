@@ -314,7 +314,7 @@ R1–R5 覆盖大多数（自动）；R6 是 agent 语义；R7 才是人工。
 | `service/capabilities/write_binding.py` | 新增 mutating capability `assign_attribution` |
 | `service/use_cases/documents/activity_queries.py` | `effective_attribution`（human > agent > rule）+ 读面暴露 |
 | `service/use_cases/documents/binding_candidates.py` | 候选 `mol_id` 回退到 canonical SMILES |
-| `agent/skills/patent-active-molecules/SKILL.md` | R1–R5 自动裁决改为调 `assign_attribution` |
+| `agent/skills/patent-activity-binding/SKILL.md` | R1–R5 自动裁决改为调 `assign_attributions`（合并后的单一 skill） |
 
 裁决语义：agent 写入 `method=agent`、`review_status=accepted`（立即生效）；人工链接覆盖它。
 `assign_attribution` 校验读数存在且分子已入库，否则 404；mutating 需 edit token（无 token 403）。

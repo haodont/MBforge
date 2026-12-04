@@ -24,7 +24,53 @@ _CHEM_NAME_SUFFIX_RE = re.compile(
 )
 
 
-MAX_NAMES = 60
+MAX_NAMES = 400
+
+#: English headings print the same fact the corpus prints in Chinese:
+#: ``Example 169: 3-((4-isopropylphenyl)amino)-5-(methoxymethyl)-4H-
+#: benzo[e][1,2,4]thiadiazine 1,1-dioxide``. A parent hydride or a functional
+#: class closes the name; a trailing locanted suffix (``1,1-dioxide``) is part of
+#: it, so the pattern accepts the last word before end-of-string.
+_EN_NAME_SUFFIX_RE = re.compile(
+    r"(?:amides?|amines?|dioxides?|sulfones?|sulfoxides?|pyridines?|pyrimidines?|"
+    r"thiadiazines?|thiazoles?|oxazoles?|triazoles?|pyrazoles?|imidazoles?|"
+    r"quinolines?|quinazolines?|indoles?|indazoles?|piperidines?|piperazines?|"
+    r"pyrrolidines?|morpholines?|ketones?|esters?|acids?|alcohols?|ethers?|"
+    r"nitriles?|alkanes?|alkenes?|alkynes?|carboxamides?|carboxylates?|"
+    # A ring ketone closes a real name: ``1-methylpyridin-2(1H)-one``,
+    # ``quinazolin-4(3H)-one``. Without it the name reads as a sentence and the
+    # section never registers it.
+    r"ones?|pyridinones?|pyrimidinones?|quinazolinones?|pyrazolones?|"
+    r"thiadiazinones?|pyrrolidinones?|piperidinones?)"
+    r"(?:\s+\d+(?:,\d+)*)?\s*$",
+    re.IGNORECASE,
+)
+#: The fragment must look like a systematic English name rather than a sentence:
+#: an N-substituent, a stereo descriptor, or a locant on the parent.
+_EN_SYSTEMATIC_RE = re.compile(
+    r"^(?:N-|\(?[0-9]{1,2}[RS][,)]|[0-9]{1,2}-|\([0-9]{1,2}[RS]\)|"
+    r"[a-z]+o\[|[a-z]+-\d)",
+    re.IGNORECASE,
+)
+
+
+#: A word broken across a line keeps a hyphen the reader never sees as part of
+#: the name: ``benzoni-trile`` is ``benzonitrile``, ``1,1-di-oxido`` is
+#: ``1,1-dioxido``. The suffix test runs on the de-hyphenated form, or a table of
+#: real names reads as "not a chemical name" and the section never registers it.
+_WRAP_HYPHEN_RE = re.compile(r"(?<=[a-z])-(?=[a-z])")
+
+
+def _undo_line_break_hyphens(name: str) -> str:
+    """Restore a chemical word the page broke across a line."""
+    return _WRAP_HYPHEN_RE.sub("", name)
+
+
+def _looks_like_a_name(name: str) -> bool:
+    """Whether a heading remainder is a chemistry name, in either language."""
+    if _CHEM_NAME_SUFFIX_RE.search(name):
+        return True
+    return bool(_EN_NAME_SUFFIX_RE.search(name) and _EN_SYSTEMATIC_RE.search(name))
 
 
 #: only.
@@ -80,8 +126,12 @@ def extract_compound_names(
         rest = (match.group("rest") or "").strip()
         name = re.sub(r"(?:的)?(?:合成|製法|制备|制造|合成方法)\s*$", "", rest).strip()
         name = name.strip("：:—-– ")
-        if not name or not _CHEM_NAME_SUFFIX_RE.search(name):
+        # A page breaks a long name across lines and leaves the hyphen behind;
+        # closing it up is what the reader does before judging the name.
+        closed = _undo_line_break_hyphens(name)
+        if not closed or not _looks_like_a_name(closed):
             continue
+        name = closed
         token = (match.group("num") or "").strip()
         from mbforge.domain.patent import example_label_key
 

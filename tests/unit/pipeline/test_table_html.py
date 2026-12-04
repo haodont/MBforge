@@ -3,7 +3,7 @@
 Functions under test: ``html_table_to_markdown``.
 
 The converter is the single normalization point for table-recognition output
-(local SLANet-1M); the activity parser consumes its result, so
+(the local table reader); the activity parser consumes its result, so
 the conversion shape is a public cross-module contract.
 """
 

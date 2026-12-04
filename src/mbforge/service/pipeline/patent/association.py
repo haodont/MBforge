@@ -15,6 +15,9 @@ from mbforge.domain.patent import (
     entry_id,
 )
 from mbforge.foundation.logger import get_logger
+from mbforge.service.pipeline.detection.text_label_assignment import (
+    _ocr_confusable_forms,
+)
 from mbforge.service.pipeline.patent.candidate_labels import (
     candidate_designation_keys,
     candidate_owns_designation,
@@ -120,21 +123,6 @@ def _candidate_evidence_ids(candidate: Any, valid_ids: set[str]) -> list[str]:
             and detection.evidence_id in valid_ids
         )
     )
-
-
-def _ocr_confusable_forms(text: str) -> set[str]:
-    """The spellings a ``1``/``I``/``l`` confusion can turn a printed token into.
-
-    The confusion lives in the first character: a series letter (``I-256-A``)
-    is read as a digit (``1-256-A``). Only that position is varied, so a digit
-    inside the number is never touched.
-    """
-    if not text:
-        return set()
-    head = text[0]
-    return {
-        replacement + text[1:] for replacement in ("1", "i", "l") if replacement != head
-    }
 
 
 def _candidate_printed_names(candidate: Any) -> list[str]:
@@ -307,10 +295,22 @@ def _own_example_text(text: str, heading: str = "") -> str:
     return body[anchor:cut] if anchor >= 0 else body[:cut]
 
 
+def _section_scope(
+    sections_by_id: Mapping[str, DocumentSection],
+    measurement: Mapping[str, Any],
+) -> DocumentSection | None:
+    """The section a reading was printed in, when the measurement records it."""
+    section_id = measurement.get("section_id")
+    if isinstance(section_id, str) and section_id:
+        return sections_by_id.get(section_id)
+    return None
+
+
 def _example_product_entry(
     token: str,
     example_sections: Mapping[str, Sequence[DocumentSection]],
     entries_by_label: Mapping[str, list[dict[str, Any]]],
+    scope: DocumentSection | None = None,
 ) -> dict[str, Any] | None:
     """The compound entry an example section's printed product statement names.
 
@@ -323,10 +323,33 @@ def _example_product_entry(
     from mbforge.domain.patent import label_key_for
     from mbforge.service.pipeline.patent.rules.characterization import (
         declared_product_labels,
+        quantity_product_labels,
     )
 
-    for section in example_sections.get(token, []):
+    # A section whose heading the parser did not turn into an example token still
+    # prints its product; the reading itself names the section it came from.
+    candidates = list(example_sections.get(token, []))
+    if scope is not None and all(scope.section_id != s.section_id for s in candidates):
+        candidates.append(scope)
+    for section in candidates:
+        own_text = _own_example_text(section.raw_text, section.title)
         labels = declared_product_labels(section.raw_text)
+        if len(labels) != 1:
+            # Some preparations print the amount and no verb
+            # (``13.47mg化合物49``); the passage that ends with the amount is the
+            # one this example's own text holds.
+            labels = quantity_product_labels(own_text)
+        if len(labels) != 1:
+            # The product statement is line-local. A section also includes the
+            # characterization lines below it, so the whole-section quantity
+            # parser sees trailing MS/NMR text and rejects a valid product line.
+            line_labels: list[str] = []
+            for line in own_text.splitlines():
+                for finder in (declared_product_labels, quantity_product_labels):
+                    for label in finder(line):
+                        if label not in line_labels:
+                            line_labels.append(label)
+            labels = line_labels
         if len(labels) != 1:
             continue
         key = label_key_for(labels[0])
@@ -337,10 +360,15 @@ def _example_product_entry(
         ]
         if len(matches) == 1:
             return matches[0]
+        # One designation can own several entries (a preparation and a route). The
+        # product statement names the compound, so the entry that resolved to a
+        # drawing is the owner; several resolved entries name no single one.
+        structured = [entry for entry in matches if str(entry.get("entity_id") or "")]
+        if len(structured) == 1:
+            return structured[0]
         if not matches and len(entries_by_label.get(key, [])) == 1:
             return entries_by_label[key][0]
     return None
-
 
 
 def _entry_scope_sections(
@@ -364,7 +392,7 @@ def _entry_scope_sections(
     return tuple(scopes)
 
 
-def associate_facts(
+def associate_facts(  # noqa: C901 - complexity exemption; split before adding branches
     sections: list[DocumentSection],
     entries: list[dict[str, Any]],
     assay_methods: list[dict[str, Any]],
@@ -438,6 +466,12 @@ def associate_facts(
         reference = normalize_reference_label(
             provenance.get("reference_raw") or provenance.get("reference_key") or ""
         )
+        # A code-shaped designation (``S01``/``E041``) is printed in the example
+        # heading that prepares the compound, so the drawing inside that section
+        # is the compound the reading measured — but the reading cites the
+        # compound key space and the section its example token, so no entry-side
+        # rule meets it and the entry pass below would declare an empty entry.
+        # Bind the one structure the section prints, and only then.
         example_entries = (
             entries_by_example.get(reference.key, [])
             if reference.key and reference.reference_type == "example"
@@ -463,7 +497,21 @@ def associate_facts(
             ).values()
         ]
         if len(declared) == 1:
-            measurement["compound_entry_id"] = declared[0]["entry_id"]
+            chosen = declared[0]
+            if not str(chosen.get("entity_id") or ""):
+                # A title-backed compound with no structure owns nothing: the
+                # reading would resolve to an empty entry while the same section's
+                # product statement names a compound a drawing does answer to
+                # (CN120943813A 实施例49: ``13.47mg化合物49``).
+                product = _example_product_entry(
+                    reference.key,
+                    example_sections,
+                    entries_by_label,
+                    _section_scope(sections_by_id, measurement),
+                )
+                if product is not None and str(product.get("entity_id") or ""):
+                    chosen = product
+            measurement["compound_entry_id"] = chosen["entry_id"]
         elif declared:
             _append_issue(
                 issues,
@@ -478,7 +526,10 @@ def associate_facts(
             # (``实施例29 … 得到55mg化合物29``) names compound 29, and that entry
             # is the one a recognized structure can answer to.
             product = _example_product_entry(
-                reference.key, example_sections, entries_by_label
+                reference.key,
+                example_sections,
+                entries_by_label,
+                _section_scope(sections_by_id, measurement),
             )
             if (
                 product is None
@@ -698,9 +749,7 @@ def associate_facts(
                 list(characterizations),
                 [candidate for candidate, _, _ in matches],
                 label_key,
-                section_ids=_entry_scope_sections(
-                    entry, label_key, example_sections
-                ),
+                section_ids=_entry_scope_sections(entry, label_key, example_sections),
             )
             if len(consistent) == 1:
                 owned = [

@@ -11,6 +11,7 @@ import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from mbforge.domain.evidence import SourceEvidence, _normalise_bbox
 from mbforge.domain.paragraphs import group_paragraphs, paragraph_anchors
@@ -112,6 +113,22 @@ def list_page_evidence_with_paragraphs(
     return annotated
 
 
+def list_table_cells(
+    library_root: str | Path,
+    doc_id: str,
+    *,
+    evidence_id: str | None = None,
+    page: int | None = None,
+) -> list[dict[str, Any]]:
+    """Return persisted per-cell OCR provenance for one document."""
+    if not doc_id:
+        return []
+    _require_page(page)
+    return get_repositories(str(library_root)).evidence.list_table_cells(
+        doc_id, evidence_id=evidence_id, page=page
+    )
+
+
 def at(
     library_root: str | Path,
     doc_id: str,
@@ -194,6 +211,7 @@ __all__ = [
     "find_text",
     "list_evidence",
     "list_page_evidence_with_paragraphs",
+    "list_table_cells",
     "resolve",
     "update_molecule",
 ]

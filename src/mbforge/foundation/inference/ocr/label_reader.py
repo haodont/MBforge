@@ -61,7 +61,7 @@ class LabelReader:
 
             try:
                 return get_daemon_client().is_available
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - daemon availability probe answers False
                 logger.warning("OCR daemon unavailable: %s", exc)
                 return False
         from mbforge.foundation.inference.ocr import crop_labels
@@ -72,7 +72,7 @@ class LabelReader:
                 return True
             logger.warning("Crop-label OCR engine unavailable (no usable backend)")
             return False
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - engine availability probe answers False
             logger.warning("Crop-label OCR engine unavailable: %s", exc)
             return False
 

@@ -18,8 +18,6 @@ export interface PdfViewerSnapshot {
   currentPage: number
   pdfScale: number
   showTextLayer: boolean
-  showTextPanel: boolean
-  showOcrPanel: boolean
   selectedDetection: number | null
   pageDetections: Array<[number, ExtractionResult[]]>
   ocrBlocks: OcrBlock[]
@@ -39,6 +37,10 @@ const MAX_VIEWER_SNAPSHOTS = 20
 const PERSIST_PREFIX = 'mbforge.pdf.viewer.'
 
 export const viewerSnapshots = createLruMap<string, PdfViewerSnapshot>(MAX_VIEWER_SNAPSHOTS)
+
+export function clearViewerSnapshot(viewerKey: string): void {
+  viewerSnapshots.delete(viewerKey)
+}
 
 export function loadPersistedViewerState(key: string): PersistedViewerState | null {
   if (typeof window === 'undefined') return null

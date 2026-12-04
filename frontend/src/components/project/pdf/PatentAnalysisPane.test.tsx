@@ -25,7 +25,6 @@ const measurements = methods.map((method, index) => ({
 
 const facts: PatentFactsArtifact = {
   doc_id: 'doc-1',
-  run_id: 'run-1',
   revision: 3,
   projection_status: 'current',
   sections: [],
@@ -57,6 +56,20 @@ describe('PatentAnalysisPane', () => {
     expect(screen.getByText('Deterministic result')).toBeInTheDocument()
     expect(screen.getByText('Committed facts and file projection are current.')).toBeInTheDocument()
 
+    // Summary counts: legacy stats fall back to the arrays the pane renders.
+    for (const [label, value] of [
+      ['Sections', '0'],
+      ['Compound entries', '0'],
+      ['Examples', '0'],
+      ['Assay methods', '2'],
+      ['Adopted measurements', '2'],
+      ['Notices', '1'],
+    ] as const) {
+      const card = screen.getByText(label).closest('div')
+      expect(card).not.toBeNull()
+      expect(within(card as HTMLElement).getByText(value)).toBeInTheDocument()
+    }
+
     const table = screen.getByRole('table')
     expect(within(table).getAllByRole('row')).toHaveLength(3)
     expect(within(table).getByText('human MRGPRX2 HEK293')).toBeInTheDocument()
@@ -83,5 +96,36 @@ describe('PatentAnalysisPane', () => {
     render(<PatentAnalysisPane facts={{ ...facts, measurements: [], assay_methods: [], issues: [] }} onOpenEvidence={onOpenEvidence} />)
     expect(screen.getByText(EMPTY_TEXT)).toBeInTheDocument()
     expect(screen.getByText('No adopted measurements.')).toBeInTheDocument()
+
+    // Persisted stats are authoritative when the artifact carries them.
+    cleanup()
+    render(
+      <PatentAnalysisPane
+        facts={{
+          ...facts,
+          stats: {
+            section_count: 46,
+            entry_count: 81,
+            example_count: 46,
+            assay_method_count: 2,
+            measurement_count: 2,
+            issue_count: 1,
+          },
+        }}
+        onOpenEvidence={onOpenEvidence}
+      />,
+    )
+    for (const [label, value] of [
+      ['Sections', '46'],
+      ['Compound entries', '81'],
+      ['Examples', '46'],
+      ['Assay methods', '2'],
+      ['Adopted measurements', '2'],
+      ['Notices', '1'],
+    ] as const) {
+      const card = screen.getByText(label).closest('div')
+      expect(card).not.toBeNull()
+      expect(within(card as HTMLElement).getByText(value)).toBeInTheDocument()
+    }
   })
 })

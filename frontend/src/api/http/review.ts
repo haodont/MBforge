@@ -8,10 +8,11 @@ export type ReviewKind =
   | 'review_required'
   | 'unparsable_smiles'
   | 'missing_evidence'
-  | 'ambiguous_coref'
+  | 'ambiguous_label'
   | 'smiles_correction'
   | 'ai_review'
   | 'designation_unbound'
+  | 'table_cell_ocr'
 export type ReviewStatus = 'pending' | 'confirmed' | 'rejected'
 export type ReviewAction = 'confirm' | 'reject' | 'reopen'
 
@@ -49,8 +50,18 @@ export type ReviewPayload =
   | { kind: 'review_required'; reason?: string }
   | { kind: 'unparsable_smiles'; smiles?: string }
   | { kind: 'missing_evidence'; notes?: string }
-  | { kind: 'ambiguous_coref'; mol_id?: string; ocr_labels?: string[]; coref_primary?: string }
+  | { kind: 'table_cell_ocr'; evidence_id?: string; row?: number; column?: number; text?: string; confidence?: number }
+  | { kind: 'ambiguous_label'; mol_id?: string; ocr_labels?: string[]; label_primary?: string }
   | DesignationUnboundPayload
+
+export type ReviewNecessityLevel = 'blocking' | 'quality' | 'record_only'
+
+/** Why an item is in the queue and what a decision changes in SAR output. */
+export interface ReviewNecessity {
+  level: ReviewNecessityLevel
+  reason: string
+  sar_effect: string
+}
 
 export interface ReviewQueueItem {
   id: string
@@ -66,6 +77,7 @@ export interface ReviewQueueItem {
   context_text: string | null
   status: ReviewStatus
   payload: Record<string, unknown> & Partial<ReviewPayload>
+  necessity: ReviewNecessity | null
   created_at: string | null
   resolved_at: string | null
 }
@@ -97,30 +109,18 @@ export interface ReviewHistoryResponse {
   history: ReviewHistoryEntry[]
 }
 
-export interface ReviewDecisionResult {
-  id: string
-  kind: ReviewKind
-  status?: ReviewStatus
-  revision?: number
-  error?: string
-  [key: string]: unknown
-}
-
-export interface ReviewDecisionItem {
-  kind: ReviewKind
-  id: string
-  choice?: string | null
-  expected_revision?: number
-}
-
 export interface ReviewDecisionResponse {
   updated: number
   skipped: number
-  results: ReviewDecisionResult[]
+  results: Array<Record<string, unknown>>
 }
 
-export interface ReviewClearResponse {
-  deleted_items: number
+export interface ReviewDecisionInput {
+  kind: ReviewKind
+  itemId: string
+  action: 'confirm' | 'reject'
+  reason?: string
+  choice?: string | null
 }
 
 function query(params: Record<string, string | number | undefined>): string {
@@ -168,54 +168,22 @@ export async function reviewHistory(libraryRoot: string, entityId: string): Prom
   )
 }
 
-export async function reviewDecide(
+/** Record the reviewer's confirm/reject from the review center itself. */
+export async function decideReview(
   libraryRoot: string,
-  items: ReviewDecisionItem[],
-  action: ReviewAction,
-  reason = '',
+  input: ReviewDecisionInput,
 ): Promise<ReviewDecisionResponse> {
   return await invokeWithError(
-    () => httpPost<ReviewDecisionResponse>('/api/v1/review/decide', {
-      library_root: libraryRoot,
-      items,
-      action,
-      reason,
-    }),
-    ErrorCode.MoleculeSearch,
-  )
-}
-
-export interface ReviewFilterDecision {
-  kind?: ReviewKind
-  docId?: string
-  targetKind?: string
-}
-
-/** Decide every pending item matching a server-side filter in one batch. */
-export async function reviewDecideFiltered(
-  libraryRoot: string,
-  filter: ReviewFilterDecision,
-  action: ReviewAction,
-  reason = '',
-): Promise<ReviewDecisionResponse> {
-  return await invokeWithError(
-    () => httpPost<ReviewDecisionResponse>('/api/v1/review/decide-filtered', {
-      library_root: libraryRoot,
-      kind: filter.kind,
-      doc_id: filter.docId,
-      target_kind: filter.targetKind,
-      action,
-      reason,
-    }),
-    ErrorCode.MoleculeSearch,
-  )
-}
-
-export async function reviewClear(libraryRoot: string): Promise<ReviewClearResponse> {
-  return await invokeWithError(
-    () => httpPost<ReviewClearResponse>('/api/v1/review/clear', {
-      library_root: libraryRoot,
-    }),
-    ErrorCode.MoleculeSearch,
+    () => httpPost<ReviewDecisionResponse>(
+      `/api/v1/review/decide${query({ library_root: libraryRoot })}`,
+      {
+        kind: input.kind,
+        item_id: input.itemId,
+        action: input.action,
+        reason: input.reason ?? '',
+        choice: input.choice ?? null,
+      },
+    ),
+    ErrorCode.Unknown,
   )
 }

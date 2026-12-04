@@ -33,95 +33,13 @@
   transform: translateY(-2px);
 }
 
-.doc-card-menu {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  z-index: 2;
-}
-
-.doc-card-select,
-.doc-list__select {
-  display: flex;
-  width: 40px;
-  height: 40px;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-control);
-  cursor: pointer;
-}
-
-.doc-card-select {
-  position: absolute;
-  top: 6px;
-  left: 6px;
-  z-index: 2;
-  width: 32px;
-  height: 32px;
-  transition-property: background-color;
-  transition-duration: var(--dur-fast);
-}
-
-.doc-card-select:hover {
-  background: var(--bg-hover);
-}
-
-.doc-card-select input,
-.doc-list__select input {
-  width: 16px;
-  height: 16px;
-  margin: 0;
-  accent-color: var(--accent);
-  cursor: pointer;
-}
-
-.doc-card-select:focus-within,
-.doc-list__select:focus-within {
-  outline: 2px solid var(--accent);
-  outline-offset: 0;
-}
-
-.doc-card.is-selected {
-  border-color: var(--accent);
-  box-shadow: 0 0 0 1px var(--accent), var(--shadow-sm);
-}
-
-.doc-card-menu > summary {
-  display: inline-flex;
-  width: 32px;
-  height: 32px;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-control);
-  color: var(--text-muted);
-  cursor: pointer;
-  list-style: none;
-  transition-property: background-color, color;
-  transition-duration: var(--dur-fast);
-}
-
-.doc-card-menu > summary::-webkit-details-marker {
-  display: none;
-}
-
-.doc-card-menu > summary:hover,
-.doc-card-menu > summary:focus-visible {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
-.doc-card:has(.doc-card-menu[open]),
-.doc-list__row:has(.doc-list__menu[open]) {
-  z-index: 10;
-}
-
 .doc-card-open {
   display: flex;
   flex-direction: column;
   gap: 6px;
   width: 100%;
   min-width: 0;
-  padding: 46px 14px 12px;
+  padding: 14px 14px 12px;
   border: 0;
   border-radius: inherit;
   background: transparent;
@@ -137,8 +55,14 @@
   color: var(--text-muted);
 }
 
+/* A column flex container blockifies the title/meta spans: overflow and
+   text-overflow do not apply to inline boxes, so without this the nowrap
+   title spills past the card edge instead of truncating. */
 .doc-card-info {
   flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
 }
 
 .doc-card-title {
@@ -157,6 +81,37 @@
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
   margin-top: 4px;
+}
+
+.doc-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+  min-width: 0;
+}
+
+.doc-tags__family {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.doc-tags__family-text {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-card-meta > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.doc-card-meta > span + span {
+  flex-shrink: 0;
 }
 
 .doc-card-status {
@@ -395,7 +350,7 @@
 .doc-list__header,
 .doc-list__row {
   display: grid;
-  grid-template-columns: 40px 32px minmax(0, 1fr) 80px 90px 40px;
+  grid-template-columns: 32px minmax(0, 1fr) 80px 90px 32px;
   align-items: center;
   gap: 12px;
   padding: 10px 12px;
@@ -403,6 +358,8 @@
 }
 
 .doc-list__header {
+  /* Same columns as the row, minus the delete control the header does not have. */
+  grid-template-columns: 32px minmax(0, 1fr) 80px 90px;
   font-size: var(--text-xs);
   font-weight: 600;
   color: var(--text-muted);
@@ -421,17 +378,15 @@
   background: var(--bg-hover);
 }
 
-.doc-list__row.is-selected {
-  background: var(--bg-hover);
-  box-shadow: inset 2px 0 var(--accent);
-}
-
 .doc-list__row:last-child {
   border-bottom: 0;
 }
 
 .doc-list__main {
   display: contents;
+  /* `display: contents` inherits whatever the row's own text-align is, and the
+     row inherits from the page; pin it so titles and cells read left-aligned. */
+  text-align: left;
 }
 
 .doc-list__main:focus-visible {
@@ -483,42 +438,10 @@
   justify-content: flex-end;
 }
 
-.doc-list__menu {
-  position: relative;
-  align-self: stretch;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.doc-list__menu > summary {
-  display: inline-flex;
-  width: 32px;
-  height: 32px;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-control);
-  color: var(--text-muted);
-  cursor: pointer;
-  list-style: none;
-  transition-property: background-color, color;
-  transition-duration: var(--dur-fast);
-}
-
-.doc-list__menu > summary::-webkit-details-marker {
-  display: none;
-}
-
-.doc-list__menu > summary:hover,
-.doc-list__menu > summary:focus-visible {
-  background: var(--bg-hover);
-  color: var(--text-primary);
-}
-
 @media (max-width: 640px) {
   .doc-list__header,
   .doc-list__row {
-    grid-template-columns: 40px 28px minmax(0, 1fr) 32px;
+    grid-template-columns: 28px minmax(0, 1fr);
   }
   .doc-list__col--meta,
   .doc-list__col--status,
@@ -526,4 +449,59 @@
   .doc-list__status {
     display: none;
   }
+  .doc-list__row {
+    grid-template-columns: 28px minmax(0, 1fr) 32px;
+  }
+}
+
+/* Document delete affordance ---------------------------------------- */
+/* Its own control outside the row's activate target. Hidden until hover or
+   keyboard focus, so the list stays quiet but the action is always reachable. */
+.doc-card-delete,
+.doc-list__delete {
+  opacity: 0;
+  color: var(--text-muted) !important;
+  transition: opacity var(--dur-fast) ease, color var(--dur-fast) ease,
+    background-color var(--dur-fast) ease;
+}
+.doc-card:hover .doc-card-delete,
+.doc-card-delete:focus-visible,
+.doc-list__row:hover .doc-list__delete,
+.doc-list__delete:focus-visible {
+  opacity: 1;
+}
+.doc-card-delete:hover,
+.doc-list__delete:hover {
+  color: var(--danger-fg) !important;
+}
+@media (hover: none) {
+  /* A touch device has no hover state; the control must be visible outright. */
+  .doc-card-delete,
+  .doc-list__delete { opacity: 1; }
+}
+
+.doc-card .doc-card-delete {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+}
+
+.doc-list__delete {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.workspace-delete-body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  font-size: var(--text-base);
+  line-height: var(--leading-normal);
+}
+.workspace-delete-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  width: 100%;
 }

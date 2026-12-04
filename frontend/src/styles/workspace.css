@@ -172,7 +172,7 @@
 .molecode-rdkit-svg svg  {
   width: min(100%, 420px);
   height: auto;
-  outline: 1px solid rgba(0, 0, 0, 0.1);
+  outline: 1px solid var(--border-media);
 }
 
 .molecode-loading,
@@ -181,6 +181,35 @@
   padding: 12px;
   color: var(--text-muted);
   font-size: var(--text-sm);
+}
+
+/* Inline SMILES in chat/wiki markdown: the source image is 300×300, so it must
+   be capped as a line-height structure chip instead of stretching a table cell
+   or a paragraph. Clicking it still opens the full PubChem view. */
+.chat-smiles-inline  {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  vertical-align: middle;
+}
+.chat-smiles-inline img  {
+  width: auto;
+  height: 2.2em;
+  max-width: 4.5em;
+  object-fit: contain;
+  border-radius: 3px;
+  cursor: zoom-in;
+}
+.chat-smiles-inline .chat-smiles-code  {
+  font-size: 0.85em;
+}
+.chat-code-block  {
+  margin: 8px 0;
+  padding: 8px;
+  overflow-x: auto;
+  border-radius: var(--radius-md);
+  background: var(--surface-sunken);
 }
 
 /* ---- 页面布局骨架（原 layout.css 并入） ---- */

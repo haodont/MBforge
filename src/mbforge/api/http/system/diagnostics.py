@@ -1,22 +1,20 @@
-"""Diagnostics router — surface error ring buffer + ingest client-side errors.
+"""Diagnostics router — surface and ingest the error ring buffer.
 
 Three read endpoints query the in-process ring buffer (see utils/logger.py).
 The write endpoint accepts batches of client-side errors thrown into the
 front-end ErrorBoundary, mirrored back into the same buffer so operators get
-a unified view from `/api/v1/diagnostics/errors`. An export endpoint snapshots
-the ring buffer to a JSON file so diagnostics survive process restarts.
+a unified view from `/api/v1/diagnostics/errors`.
 
 Why a single process-wide ring buffer: errors need to be inspectable while
 the system is still running. Persisting to SQLite would force a migration to
-inspect, defeating the "users-look-at-it-when-stuck" use case. For a durable
-sink, export the buffer on demand (POST /export).
+inspect, defeating the "users-look-at-it-when-stuck" use case.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Query, status
+from fastapi import APIRouter, Query, status
 from pydantic import BaseModel, Field
 
 from mbforge.foundation.logger import (
@@ -119,32 +117,3 @@ async def report_client_error(batch: ClientErrorBatch) -> None:
                 "context": item.context,
             }
         )
-
-
-class DiagnosticsExportRequest(BaseModel):
-    directory: str | None = Field(default=None)
-    limit: int = Field(default=200, ge=1, le=5000)
-
-
-@router.post("/export")
-async def export_diagnostics(body: DiagnosticsExportRequest) -> dict[str, Any]:
-    """Snapshot the ring buffer + stats to a JSON file on disk.
-
-    The in-memory ring buffer is lost on process restart; this endpoint lets
-    operators persist a full snapshot (records + aggregate stats + export
-    metadata) before restarting or transferring logs. Writes to
-    ``body.directory``, defaulting to the global app ``logs`` directory.
-    """
-    import asyncio
-
-    from mbforge.service.use_cases.system.readiness import export_diagnostics_sync
-
-    try:
-        return await asyncio.to_thread(
-            export_diagnostics_sync, body.directory, body.limit
-        )
-    except OSError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-            detail=f"failed to write diagnostics export: {exc}",
-        ) from exc

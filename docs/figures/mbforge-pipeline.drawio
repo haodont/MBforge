@@ -1,0 +1,166 @@
+<mxfile host="Electron" modified="2026-12-03T00:00:00.000Z" agent="draw.io" version="32.7.4" type="device">
+  <diagram id="mbforge-pipeline" name="MBForge pipeline">
+    <mxGraphModel dx="1600" dy="900" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="900" math="0" shadow="0" background="#FFFFFF">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <!-- Title -->
+        <mxCell id="title" value="&lt;b&gt;MBForge: from patent PDF to evidence-grounded SAR facts&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=32;fontStyle=1;fontColor=#14213D;" vertex="1" parent="1">
+          <mxGeometry x="60" y="26" width="1480" height="48" as="geometry" />
+        </mxCell>
+        <mxCell id="subtitle" value="Deterministic core first; optional agent second. One durable job per document." style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=15;fontColor=#5B6B82;" vertex="1" parent="1">
+          <mxGeometry x="60" y="76" width="1100" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="job" value="&lt;b&gt;Processing order&lt;/b&gt;  ·  Extract → Markdown → Patent" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF2F7;strokeColor=#C9D3E0;strokeWidth=1;fontSize=13;fontColor=#344563;align=left;spacingLeft=12;" vertex="1" parent="1">
+          <mxGeometry x="60" y="112" width="760" height="32" as="geometry" />
+        </mxCell>
+
+        <!-- Lanes -->
+        <mxCell id="laneCore" value="&lt;b&gt;DETERMINISTIC CORE&lt;/b&gt;  ·  no chat model" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F7F9FC;strokeColor=#D6DCE5;strokeWidth=1.5;dashed=1;dashPattern=8 6;verticalAlign=top;align=left;spacingLeft=16;spacingTop=12;fontSize=14;fontColor=#42526E;" vertex="1" parent="1">
+          <mxGeometry x="40" y="158" width="1110" height="680" as="geometry" />
+        </mxCell>
+        <mxCell id="laneAgent" value="&lt;b&gt;OPTIONAL AGENT&lt;/b&gt;  ·  capability-gated" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F7F4FF;strokeColor=#C9B8EE;strokeWidth=1.5;dashed=1;dashPattern=8 6;verticalAlign=top;align=left;spacingLeft=16;spacingTop=12;fontSize=14;fontColor=#5B4B8A;" vertex="1" parent="1">
+          <mxGeometry x="1180" y="158" width="380" height="680" as="geometry" />
+        </mxCell>
+
+        <!-- Input -->
+        <mxCell id="pdf" value="&lt;b&gt;PDF&lt;/b&gt;&lt;br&gt;patent&lt;br&gt;or paper" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B6B82;strokeWidth=2;align=center;verticalAlign=middle;fontSize=16;fontColor=#1B2A41;" vertex="1" parent="1">
+          <mxGeometry x="60" y="340" width="130" height="120" as="geometry" />
+        </mxCell>
+
+        <!-- Extract -->
+        <mxCell id="extract" value="&lt;b&gt;1 · Extract&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EAF2FF;strokeColor=#4C7DF0;strokeWidth=2;align=left;verticalAlign=top;spacingLeft=16;spacingTop=12;fontSize=18;fontColor=#173A70;" vertex="1" parent="1">
+          <mxGeometry x="225" y="220" width="310" height="430" as="geometry" />
+        </mxCell>
+        <mxCell id="layout" value="&lt;b&gt;Layout, text &amp;amp; tables&lt;/b&gt;&lt;br&gt;Hiro-Layout · RapidOCR&lt;br&gt;OpenCV ruled / borderless grids" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#9DB4D0;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=12;spacingTop=10;fontSize=15;fontColor=#1B2A41;" vertex="1" parent="1">
+          <mxGeometry x="245" y="275" width="270" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="mol" value="&lt;b&gt;Molecule pass&lt;/b&gt;&lt;br&gt;MolDetv2-FT → MolParser-Mobile-V2&lt;br&gt;SMILES / E-SMILES · RDKit" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#9DB4D0;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=12;spacingTop=10;fontSize=15;fontColor=#1B2A41;" vertex="1" parent="1">
+          <mxGeometry x="245" y="390" width="270" height="100" as="geometry" />
+        </mxCell>
+        <mxCell id="mint" value="&lt;b&gt;Mint canonical evidence&lt;/b&gt;&lt;br&gt;page · bbox · cell · crop" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F2F6FF;strokeColor=#8AA4C8;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=12;spacingTop=8;fontSize=14;fontColor=#1B2A41;" vertex="1" parent="1">
+          <mxGeometry x="245" y="515" width="270" height="65" as="geometry" />
+        </mxCell>
+
+        <!-- SQL -->
+        <mxCell id="sql" value="&lt;b&gt;SQL evidence&lt;/b&gt;&lt;br&gt;source evidence&lt;br&gt;measurements&lt;br&gt;attribution" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#EEF1F5;strokeColor=#6F7C8A;strokeWidth=2;align=center;verticalAlign=middle;fontSize=14;fontColor=#1B2A41;" vertex="1" parent="1">
+          <mxGeometry x="575" y="330" width="150" height="145" as="geometry" />
+        </mxCell>
+
+        <!-- Markdown -->
+        <mxCell id="md" value="&lt;b&gt;2 · Markdown&lt;/b&gt;&lt;br&gt;readable document&lt;br&gt;cross-page table view&lt;br&gt;evidence ids" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EAF7EF;strokeColor=#4E9A68;strokeWidth=2;align=left;verticalAlign=top;spacingLeft=12;spacingTop=12;fontSize=15;fontColor=#174A2C;" vertex="1" parent="1">
+          <mxGeometry x="765" y="330" width="150" height="145" as="geometry" />
+        </mxCell>
+
+        <!-- Patent -->
+        <mxCell id="pat" value="&lt;b&gt;3 · Patent&lt;/b&gt;&lt;br&gt;deterministic&lt;br&gt;single pass&lt;br&gt;label resolution&lt;br&gt;measurement ↔ structure" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF2E3;strokeColor=#C77B30;strokeWidth=2;align=left;verticalAlign=top;spacingLeft=12;spacingTop=12;fontSize=15;fontColor=#5C2E0B;" vertex="1" parent="1">
+          <mxGeometry x="955" y="315" width="150" height="175" as="geometry" />
+        </mxCell>
+
+        <!-- Outputs -->
+        <mxCell id="outGroup" value="&lt;b&gt;Committed outputs&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF9EC;strokeColor=#D8A94A;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=16;spacingTop=10;fontSize=15;fontColor=#5C430C;" vertex="1" parent="1">
+          <mxGeometry x="575" y="585" width="530" height="190" as="geometry" />
+        </mxCell>
+        <mxCell id="facts" value="&lt;b&gt;facts artifact&lt;/b&gt;&lt;br&gt;patent_facts.json&lt;br&gt;rebuildable projection" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D1B06A;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=12;spacingTop=8;fontSize=13;fontColor=#3D2B0A;" vertex="1" parent="1">
+          <mxGeometry x="595" y="625" width="150" height="95" as="geometry" />
+        </mxCell>
+        <mxCell id="catalog" value="&lt;b&gt;Document catalog&lt;/b&gt;&lt;br&gt;examples · assays&lt;br&gt;tables · figures" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D1B06A;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=12;spacingTop=8;fontSize=13;fontColor=#3D2B0A;" vertex="1" parent="1">
+          <mxGeometry x="765" y="625" width="150" height="95" as="geometry" />
+        </mxCell>
+        <mxCell id="review" value="&lt;b&gt;Review &amp;amp; workbench&lt;/b&gt;&lt;br&gt;low-confidence cells&lt;br&gt;unresolved links" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#D1B06A;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=12;spacingTop=8;fontSize=13;fontColor=#3D2B0A;" vertex="1" parent="1">
+          <mxGeometry x="935" y="625" width="150" height="95" as="geometry" />
+        </mxCell>
+
+        <!-- Agent lane -->
+        <mxCell id="agentHint" value="reads only through the capability API" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3EEFF;strokeColor=#C9B8EE;strokeWidth=1;fontSize=12;fontColor=#5B4B8A;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="200" width="340" height="34" as="geometry" />
+        </mxCell>
+        <mxCell id="cap" value="&lt;b&gt;Capability API&lt;/b&gt;&lt;br&gt;read · search · inspect · propose" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#B8A6E8;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=12;spacingTop=10;fontSize=14;fontColor=#3F2D70;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="270" width="340" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="tools" value="&lt;b&gt;Evidence tools&lt;/b&gt;&lt;br&gt;page image · page text&lt;br&gt;molecule crop · review queue" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#B8A6E8;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=12;spacingTop=10;fontSize=14;fontColor=#3F2D70;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="380" width="340" height="95" as="geometry" />
+        </mxCell>
+        <mxCell id="propose" value="&lt;b&gt;propose_review&lt;/b&gt;&lt;br&gt;proposal only · no silent write" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#B8A6E8;strokeWidth=1.5;align=left;verticalAlign=top;spacingLeft=12;spacingTop=10;fontSize=14;fontColor=#3F2D70;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="505" width="340" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="human" value="&lt;b&gt;Human confirmation&lt;/b&gt;&lt;br&gt;the only review commit" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3EEFF;strokeColor=#8E77C8;strokeWidth=2;align=left;verticalAlign=top;spacingLeft=12;spacingTop=10;fontSize=14;fontColor=#3F2D70;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="615" width="340" height="80" as="geometry" />
+        </mxCell>
+        <mxCell id="off" value="&lt;b&gt;Agent off for release result&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E9F7EF;strokeColor=#4CAF50;strokeWidth=1.5;fontSize=13;fontColor=#1E6B3A;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="745" width="340" height="50" as="geometry" />
+        </mxCell>
+
+        <!-- Edges -->
+        <mxCell id="e_pdf_extract" edge="1" parent="1" source="pdf" target="extract" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B6B82;strokeWidth=2.5;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_layout_mint" edge="1" parent="1" source="layout" target="mint" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#7C8EA8;strokeWidth=2;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="525" y="325" />
+              <mxPoint x="525" y="547" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_mol_mint" edge="1" parent="1" source="mol" target="mint" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#7C8EA8;strokeWidth=2;endArrow=block;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_mint_sql" edge="1" parent="1" source="mint" target="sql" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B6B82;strokeWidth=2.5;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_sql_md" edge="1" parent="1" source="sql" target="md" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B6B82;strokeWidth=2.5;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_md_pat" edge="1" parent="1" source="md" target="pat" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B6B82;strokeWidth=2.5;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_sql_pat" edge="1" parent="1" source="sql" target="pat" value="reads SQL evidence" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#7C8EA8;strokeWidth=2;dashed=1;dashPattern=6 6;endArrow=block;endFill=1;fontSize=11;fontColor=#5B6B82;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;entryX=0.5;entryY=1;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="650" y="520" />
+              <mxPoint x="1030" y="520" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_pat_out" edge="1" parent="1" source="pat" target="outGroup" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B6B82;strokeWidth=2.5;endArrow=block;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_pat_cap" edge="1" parent="1" source="pat" target="cap" value="read-only" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#8E77C8;strokeWidth=2;dashed=1;dashPattern=6 6;endArrow=block;endFill=1;fontSize=11;fontColor=#5B4B8A;labelBackgroundColor=#FFFFFF;exitX=1;exitY=0.4;entryX=0;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1148" y="385" />
+              <mxPoint x="1148" y="310" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_cap_tools" edge="1" parent="1" source="cap" target="tools" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#8E77C8;strokeWidth=2;endArrow=block;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_tools_propose" edge="1" parent="1" source="tools" target="propose" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#8E77C8;strokeWidth=2;endArrow=block;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_propose_human" edge="1" parent="1" source="propose" target="human" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#8E77C8;strokeWidth=2;endArrow=block;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_human_review" edge="1" parent="1" source="human" target="review" value="confirmed decision" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#8E77C8;strokeWidth=2;dashed=1;dashPattern=6 6;endArrow=block;endFill=1;fontSize=11;fontColor=#5B4B8A;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1160" y="655" />
+              <mxPoint x="1160" y="672" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+
+        <!-- Legend -->
+        <mxCell id="legend" value="&lt;b&gt;Solid arrow&lt;/b&gt; = processing order    ·    &lt;b&gt;dashed arrow&lt;/b&gt; = read / optional    ·    &lt;b&gt;SQL&lt;/b&gt; = single evidence store" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontSize=12;fontColor=#5B6B82;" vertex="1" parent="1">
+          <mxGeometry x="60" y="790" width="1040" height="28" as="geometry" />
+        </mxCell>
+        <mxCell id="note" value="PPT draft · 16:9" style="text;html=1;strokeColor=none;fillColor=none;align=right;verticalAlign=middle;fontSize=11;fontColor=#8A97A8;" vertex="1" parent="1">
+          <mxGeometry x="1200" y="850" width="340" height="20" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

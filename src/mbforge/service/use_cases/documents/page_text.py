@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
+from mbforge.foundation.config import load_global_config
 from mbforge.foundation.errors import ModelNotAvailableError, ValidationError
 from mbforge.foundation.logger import get_logger
 from mbforge.service.pipeline.layout.parse import (
@@ -66,16 +67,18 @@ def select_text_blocks(
             continue
         if region is not None and not _overlaps(bbox, region):
             continue
-        matches.append(
-            {
-                "region_id": str(region_row.get("region_id") or ""),
-                "kind": str(region_row.get("label") or ""),
-                "type": str(region_row.get("type") or ""),
-                "bbox_pdf": bbox,
-                "reading_order": int(region_row.get("reading_order") or 0),
-                "text": text,
-            }
-        )
+        block = {
+            "region_id": str(region_row.get("region_id") or ""),
+            "kind": str(region_row.get("label") or ""),
+            "type": str(region_row.get("type") or ""),
+            "bbox_pdf": bbox,
+            "reading_order": int(region_row.get("reading_order") or 0),
+            "text": text,
+        }
+        table_cells = region_row.get("table_cells")
+        if table_cells:
+            block["table_cells"] = table_cells
+        matches.append(block)
     return matches[:max_blocks], len(matches) > max_blocks
 
 
@@ -118,6 +121,8 @@ def ocr_page_region(
             zoom=DEFAULT_RENDER_ZOOM,
             detector=detector,
             cross_model=False,
+            pdf_page=pdf_page,
+            table_ocr_dpi=float(load_global_config().layout.table_ocr_dpi),
         )
     finally:
         document.close()

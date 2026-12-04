@@ -1,7 +1,7 @@
 """Tests for the unified review queue.
 
 Covers ``service.use_cases.review_queue.decide`` (native review lifecycle,
-ambiguous coreference, structure corrections) and the ``repositories.review``
+ambiguous labels, structure corrections) and the ``repositories.review``
 contract (queue listing/stats, re-import stability, ``clear_all``).
 """
 
@@ -89,7 +89,7 @@ def test_decide_flips_native_review_item_status_and_writes_audit(
         assert tuple(audit) == ("review_item", "reject", "not enough context")
 
 
-def test_ambiguous_coref_confirm_adopts_choice_and_reject_only_resolves(
+def test_ambiguous_label_confirm_adopts_choice_and_reject_only_resolves(
     tmp_path,
 ) -> None:
     """confirm adopts the reviewer-chosen identifier (falling back to the
@@ -105,20 +105,20 @@ def test_ambiguous_coref_confirm_adopts_choice_and_reject_only_resolves(
             )
 
         repo.insert_review_item(
-            item_id="coref-1",
-            kind="ambiguous_coref",
+            item_id="labels-1",
+            kind="ambiguous_label",
             doc_id="doc-1",
             smiles="CCO",
             payload={
                 "mol_id": "mol-1",
                 "ocr_labels": ["3", "21"],
-                "coref_primary": "21",
+                "label_primary": "21",
             },
         )
         result = decide(
             repo,
-            kind="ambiguous_coref",
-            item_id="coref-1",
+            kind="ambiguous_label",
+            item_id="labels-1",
             action="confirm",
             choice="21",
         )
@@ -129,35 +129,35 @@ def test_ambiguous_coref_confirm_adopts_choice_and_reject_only_resolves(
         assert name == "21"
 
         repo.insert_review_item(
-            item_id="coref-2",
-            kind="ambiguous_coref",
+            item_id="labels-2",
+            kind="ambiguous_label",
             doc_id="doc-1",
             payload={
                 "mol_id": "mol-2",
                 "ocr_labels": ["3", "21"],
-                "coref_primary": "21",
+                "label_primary": "21",
             },
         )
-        decide(repo, kind="ambiguous_coref", item_id="coref-2", action="confirm")
+        decide(repo, kind="ambiguous_label", item_id="labels-2", action="confirm")
         fallback = conn.execute(
             "SELECT name FROM molecules WHERE mol_id = 'mol-2'"
         ).fetchone()[0]
         assert fallback == "21"
 
         repo.insert_review_item(
-            item_id="coref-3",
-            kind="ambiguous_coref",
+            item_id="labels-3",
+            kind="ambiguous_label",
             doc_id="doc-1",
             payload={
                 "mol_id": "mol-3",
                 "ocr_labels": ["3", "21"],
-                "coref_primary": "21",
+                "label_primary": "21",
             },
         )
-        decide(repo, kind="ambiguous_coref", item_id="coref-3", action="reject")
+        decide(repo, kind="ambiguous_label", item_id="labels-3", action="reject")
         assert (
             conn.execute(
-                "SELECT status FROM review_items WHERE item_id = 'coref-3'"
+                "SELECT status FROM review_items WHERE item_id = 'labels-3'"
             ).fetchone()[0]
             == "rejected"
         )
@@ -289,3 +289,23 @@ def test_structure_correction_confirm_rewrites_and_reject_leaves_structure(
             ).fetchone()[0]
             == "CCO"
         )
+
+
+def test_queue_orders_lowest_recognition_confidence_first(tmp_path) -> None:
+    """Review prioritization: scored items surface lowest-confidence first;
+    unscored kinds keep their recency order behind them."""
+    db = DatabaseManager.get(str(tmp_path))
+    db.initialize()
+    repo = get_repositories(str(tmp_path)).review
+    with db.connection():
+        for item_id, conf in [("hi", 0.9), ("lo", 0.2), ("none", None)]:
+            repo.insert_review_item(
+                item_id=item_id,
+                kind="review_required",
+                doc_id="doc-order",
+                smiles="CCO",
+                confidence=conf,
+            )
+        items, total = repo.list_queue(page=1, page_size=10)
+        assert total == 3
+        assert [item["id"] for item in items] == ["lo", "hi", "none"]

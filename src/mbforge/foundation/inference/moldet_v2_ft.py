@@ -1,7 +1,7 @@
 """MolDetv2-YOLO26 molecule detection backend.
 
 This module owns model loading, inference, normalized molecule results, and
-API serialization. Coref identifier detection is not part of the current
+API serialization. Label detection is not part of the current
 backend (the legacy FT model's category 3 was removed by a separate task).
 """
 
@@ -82,7 +82,7 @@ class MolDetv2Detector:
 
     Input: full-page PDF render image (>= 300 DPI recommended).
     Output: molecule bboxes (``category_id=1``). Native MolDetv2 detects
-    molecules only; coref identifier detection (the legacy FT model's
+    molecules only; labels identifier detection (the legacy FT model's
     category 3) is out of scope.
     """
 

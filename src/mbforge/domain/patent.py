@@ -42,14 +42,77 @@ _COMPOUND_TOKEN = (
     # isomer (``cis-I-278``) — the key keeps that prefix, because ``cis-I-278``
     # and ``I-278`` are different compounds.
     r"(?:(?i:cis|trans)-)?"
-    r"(?:E\d+|[A-Z]{1,2}-\d+[A-Za-z]?(?:-[A-Za-z0-9]{1,3})?"
+    # No-hyphen codes are the other way English filings name compounds
+    # (``GE0117``, ``S01``, ``E041``).  Metrics are blocked below, so a code
+    # here is a designation, not the number of a measurement.
+    r"(?:[A-Z]{1,4}\d{2,}"
+    r"|E\d+|[A-Z]{1,2}-\d+[A-Za-z]?(?:-[A-Za-z0-9]{1,3})?"
     r"|\d+[A-Za-z]?(?:-[A-Za-z0-9]{1,3}){0,2})"
 )
+
+#: Letter prefixes that turn a code shape into a value or a unit: ``IC50``,
+#: ``EC50``, ``KI`` and friends are measurements, and binding a reading to a
+#: molecule named ``IC50`` would be silent nonsense.
+_NOT_A_CODE = frozenset(
+    {
+        "IC",
+        "EC",
+        "KI",
+        "KD",
+        "PK",
+        "PD",
+        "MW",
+        "UV",
+        "IR",
+        "NMR",
+        "MS",
+        "LC",
+        "GC",
+        "RT",
+        "PH",
+        "MP",
+        "BP",
+        "ED",
+        "SD",
+    }
+)
+_CODE_SHAPE = re.compile(r"(?P<letters>[A-Z]{1,4})(?P<digits>\d{2,})")
 _COMPOUND_PREFIX_RE = re.compile(
     rf"^(?:化合物|compound|cmpd|cpd)\s*#?\s*(?P<token>{_COMPOUND_TOKEN})$",
     re.IGNORECASE,
 )
 _COMPOUND_BARE_RE = re.compile(rf"^(?P<token>{_COMPOUND_TOKEN})$")
+
+
+def _compound_matchers() -> tuple[re.Pattern[str], ...]:
+    """Built-in designation grammar plus configured extra patterns.
+
+    The built-in regexes compile at import (no config read at module load). Extra
+    shapes come from ``patent_rules.designation_patterns``; each is a full-match
+    regex for a bare token such as ``XZ-123``. A cached, compiled tuple keeps the
+    per-cell cost at one match — configuration is read once per distinct list.
+    """
+    from mbforge.foundation.config import load_patent_rules
+
+    extras = tuple(load_patent_rules().designation_patterns)
+    cached = getattr(_compound_matchers, "_cache", None)
+    if cached is not None and cached[0] == extras:
+        return cached[1]
+    matchers = (
+        _COMPOUND_PREFIX_RE,
+        _COMPOUND_BARE_RE,
+        *(re.compile(rf"^(?P<token>{pattern})$") for pattern in extras),
+    )
+    _compound_matchers._cache = (extras, matchers)  # type: ignore[attr-defined]
+    return matchers
+
+
+def _configured_not_a_code(token: str) -> bool:
+    from mbforge.foundation.config import load_patent_rules
+
+    return token.upper() in {
+        value.upper() for value in load_patent_rules().designation_not_a_code
+    }
 
 
 def example_designation_key(value: object) -> str | None:
@@ -81,10 +144,23 @@ def compound_label_key(value: object) -> str | None:
     cleaned = unicodedata.normalize("NFKC", str(value or "")).strip()
     cleaned = re.sub(r"^[#\s>*•·-]+", "", cleaned).strip()
     cleaned = re.sub(r"\s+", " ", cleaned).rstrip(".。 ")
-    match = _COMPOUND_PREFIX_RE.fullmatch(cleaned) or _COMPOUND_BARE_RE.fullmatch(
-        cleaned
+    match = next(
+        (
+            found
+            for matcher in _compound_matchers()
+            if (found := matcher.fullmatch(cleaned)) is not None
+        ),
+        None,
     )
-    return match.group("token") if match else None
+    if not match:
+        return None
+    token = match.group("token")
+    code = _CODE_SHAPE.fullmatch(token)
+    if code and code.group("letters") in _NOT_A_CODE:
+        return None
+    if _configured_not_a_code(token):
+        return None
+    return token
 
 
 def label_key_for(label_raw: str) -> str:
@@ -120,7 +196,7 @@ def designation_key(label_raw: str) -> str:
     """
     cleaned = unicodedata.normalize("NFKC", str(label_raw or "")).strip()
     example_match = re.fullmatch(
-        r"(?i)(?:example\s*#?\s*|实施例\s*|実施例\s*|制备例\s*|对比例\s*)"
+        r"(?i)(?:example\s*#?\s*|实施例\s*|実施例\s*|實施例\s*|實例\s*|实例\s*|制备例\s*|对比例\s*)"
         r"(E?\d+[A-Za-z]?(?:-[A-Za-z0-9]{1,3})?)"
         r"(?:\s*组分\s*(\d+))?",
         re.sub(r"^[#\s>*•·-]+", "", cleaned).strip(),

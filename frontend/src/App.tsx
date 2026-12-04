@@ -1,5 +1,5 @@
 import { Suspense, lazy, useMemo, useRef, useEffect, useState, type ReactNode } from 'react'
-import { Routes, Route, useLocation, useNavigate, Navigate } from 'react-router-dom'
+import { Routes, Route, useLocation, Navigate } from 'react-router-dom'
 import { AnimatePresence } from 'framer-motion'
 import { I18nextProvider } from 'react-i18next'
 import i18n from './i18n'
@@ -22,8 +22,9 @@ import Docs from './components/Docs'
 
 const MoleculeLibrary = lazy(() => import('./components/MoleculeLibrary'))
 const ProcessingQueue = lazy(() => import('./components/project/ProcessingQueue'))
-const SettingsPage = lazy(() => import('./components/settings/SettingsPage'))
 const ReviewCenter = lazy(() => import('./components/review/ReviewCenter'))
+const AgentPage = lazy(() => import('./components/agent/AgentPage'))
+const ModelsPage = lazy(() => import('./components/settings/ModelsPage'))
 
 /** Lightweight fallback shown while a route chunk is being fetched. */
 function RouteFallback() {
@@ -59,7 +60,6 @@ function AppShellOrBootstrap() {
     closeTab,
   } = useAppContext()
   const location = useLocation()
-  const navigate = useNavigate()
   // Memoize so the string reference is stable when ``location.pathname``
   // is unchanged across renders; downstream children (notably
   // ``AppShell``) compare it to decide whether to refresh route data.
@@ -79,16 +79,6 @@ function AppShellOrBootstrap() {
     const cleanup = registerGlobalErrorHandlers()
     return cleanup
   }, [])
-
-  // Listen for cross-component navigation requests.
-  useEffect(() => {
-    const handler = (e: Event) => {
-      const detail = (e as CustomEvent<string>).detail
-      if (detail === 'settings') void navigate('/settings')
-    }
-    window.addEventListener('mbforge:navigate', handler)
-    return () => window.removeEventListener('mbforge:navigate', handler)
-  }, [navigate])
 
   // Restore library config from backend on mount. Each retry bumps
   // ``libraryStatusRetry`` which re-runs this effect, so we tag every
@@ -236,9 +226,11 @@ function AppRoutes() {
       <AnimatedPage>{element}</AnimatedPage>
     </Suspense>
   )
-  // Keep the Docs route mounted while switching slugs so the article does not
-  // replay the page-level enter/exit animation on every document selection.
-  const routeKey = location.pathname.startsWith('/docs/') ? '/docs' : location.pathname
+  // Keep the Docs and Agent routes mounted while their sub-path changes: an article
+  // selection, or a chat that stays open while a detail path is read, must not replay
+  // the page transition — for /agent that transition would drop the live transcript.
+  const prefix = ['/docs', '/agent'].find((candidate) => location.pathname.startsWith(`${candidate}/`))
+  const routeKey = prefix ?? location.pathname
   return (
     <AnimatePresence initial={false}>
       <Routes location={location} key={routeKey}>
@@ -246,11 +238,19 @@ function AppRoutes() {
         <Route path="/workspace" element={page(<Workspace />)} />
         <Route path="/molecules" element={page(<MoleculeLibrary />)} />
         <Route path="/analysis" element={<Navigate to="/molecules" replace />} />
-        <Route path="/settings" element={page(<SettingsPage />)} />
         <Route path="/queue" element={page(<ProcessingQueue />)} />
+        <Route path="/agent" element={page(<AgentPage />)} />
         <Route path="/docs" element={page(<Docs />)} />
         <Route path="/docs/:slug" element={page(<Docs />)} />
         <Route path="/review" element={page(<ReviewCenter />)} />
+        <Route path="/settings" element={page(<ModelsPage />)} />
+        {/* The short citation link is resolved by `useEvidenceDeepLink`; this
+            route keeps the catch-all from redirecting before that async lookup
+            finishes. It also gives the resolver a place to show its loading
+            state while no document tab is open. */}
+        <Route path="/e/:evidenceId" element={<RouteFallback />} />
+        {/* Removed surfaces must not leave a blank page. */}
+        <Route path="*" element={<Navigate to="/workspace" replace />} />
       </Routes>
     </AnimatePresence>
   )

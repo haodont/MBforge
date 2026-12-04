@@ -25,7 +25,7 @@ STORED_BOX = (10.0, 20.0, 40.0, 60.0)
 def _candidate(
     page: int | None = 2,
     bbox: tuple[float, float, float, float] | None = STORED_BOX,
-    canonical: str = "CCO",
+    canonical: str = "CCOc1ccc(C)cc1",
     status: str = "pending",
     properties: dict | None = None,
 ) -> Molecule:
@@ -59,7 +59,6 @@ def _save_index(tmp_path: Path, doc_id: str, candidates: list[Molecule]) -> None
     publish_v2_run(
         tmp_path,
         doc_id,
-        "run-1",
         extracted,
         candidates,
         {"molecule_count": len(candidates)},
@@ -76,7 +75,7 @@ def _insert_cache_row(
         INSERT INTO molecule_detections
             (mol_id, doc_id, page, bbox_x0, bbox_y0, bbox_x1, bbox_y1,
              crop_relpath, conf_moldet, conf_molscribe, vlm_verified_esmiles)
-        VALUES (?, 'doc-1', ?, ?, ?, ?, ?, 'crops/cache.png', ?, ?, 'CCO')
+        VALUES (?, 'doc-1', ?, ?, ?, ?, ?, 'crops/cache.png', ?, ?, 'CCOc1ccc(C)cc1')
         """,
         (mol_id, page, *box, 0.9, 0.9),
     )
@@ -98,10 +97,10 @@ def test_by_location_reads_published_run_with_cache_union(tmp_path: Path) -> Non
     with db.connection() as conn:
         conn.execute(
             "INSERT INTO molecules (mol_id, smiles, name, canonical_smiles) "
-            "VALUES ('CCO', 'CCO', 'ethanol', 'CCO')"
+            "VALUES ('CCOc1ccc(C)cc1', 'CCOc1ccc(C)cc1', 'ethoxy-toluene', 'CCOc1ccc(C)cc1')"
         )
         # Persist-time mirror of the primary detection — must dedupe away.
-        _insert_cache_row(conn, "CCO", 2, STORED_BOX)
+        _insert_cache_row(conn, "CCOc1ccc(C)cc1", 2, STORED_BOX)
         # Interactive recognition row on the same page — different stored box
         # that still contains the query box.
         _insert_cache_row(conn, None, 2, (12.0, 18.0, 45.0, 65.0))
@@ -109,11 +108,11 @@ def test_by_location_reads_published_run_with_cache_union(tmp_path: Path) -> Non
     matches = molecules_by_location(str(rich_root), "doc-1", 3, QUERY)
 
     assert len(matches) == 2
-    index_match = next(m for m in matches if m["mol_id"] == "CCO")
+    index_match = next(m for m in matches if m["mol_id"] == "CCOc1ccc(C)cc1")
     # 0-based artifact page → 1-based public page; identity follows persist.
     assert index_match["page"] == 3
-    assert index_match["canonical_smiles"] == "CCO"
-    assert index_match["name"] == "ethanol"  # refreshed from the molecules row
+    assert index_match["canonical_smiles"] == "CCOc1ccc(C)cc1"
+    assert index_match["name"] == "ethoxy-toluene"  # refreshed from the molecules row
     assert index_match["confidence"] == 0.9
     assert index_match["bbox"] == {
         "x0": 10.0,
@@ -124,7 +123,9 @@ def test_by_location_reads_published_run_with_cache_union(tmp_path: Path) -> Non
     assert index_match["crop_url"] and "etoh.png" in index_match["crop_url"]
 
     cache_match = next(m for m in matches if m["mol_id"] is None)
-    assert cache_match["canonical_smiles"] == "CCO"  # from vlm_verified_esmiles
+    assert (
+        cache_match["canonical_smiles"] == "CCOc1ccc(C)cc1"
+    )  # from vlm_verified_esmiles
     assert cache_match["name"] == ""  # no molecules row, no mol_id fallback
     assert cache_match["confidence"] == 0.9
     assert cache_match["crop_url"] and "cache.png" in cache_match["crop_url"]
@@ -140,7 +141,7 @@ def test_by_location_reads_published_run_with_cache_union(tmp_path: Path) -> Non
                 canonical="CCC", status="rejected", bbox=(100.0, 70.0, 120.0, 90.0)
             ),  # dropped
             _candidate(
-                canonical="CCN",
+                canonical="CCNc1ccc(C)cc1",
                 bbox=(130.0, 70.0, 150.0, 90.0),
                 properties={"structure_role": "fragment"},
             ),  # dropped
@@ -151,9 +152,9 @@ def test_by_location_reads_published_run_with_cache_union(tmp_path: Path) -> Non
 
     filtered = molecules_by_location(str(filtered_root), "doc-1", 3, QUERY)
 
-    assert [m["mol_id"] for m in filtered] == ["CCO"]
+    assert [m["mol_id"] for m in filtered] == ["CCOc1ccc(C)cc1"]
     # Pre-persist candidates have no molecules row: name falls back to mol_id.
-    assert filtered[0]["name"] == "CCO"
+    assert filtered[0]["name"] == "CCOc1ccc(C)cc1"
     assert filtered[0]["crop_url"] and "etoh.png" in filtered[0]["crop_url"]
 
     # --- containment: the stored box must CONTAIN the query box, right page ---

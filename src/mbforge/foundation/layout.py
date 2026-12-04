@@ -12,7 +12,6 @@ Library-level:
 
 * ``library.db``                  — unified business + molecule database.
 * ``queue.lock``                  — ingest-worker ownership lock (internal).
-* ``procs/``                      — runtime process registry (internal).
 * ``backups/``                    — pre-mutation document snapshots (internal).
 * ``storage/``                    — document artifact root.
 
@@ -36,7 +35,7 @@ from pathlib import Path
 from typing import Any
 
 from mbforge.foundation import config
-from mbforge.foundation.errors import (  # noqa: F401 — re-export
+from mbforge.foundation.errors import (
     MBForgeError,
     PathTraversalError,
 )
@@ -150,11 +149,6 @@ class LibraryLayout:
         return self._root / "queue.lock"
 
     @property
-    def process_registry_dir(self) -> Path:
-        """``{root}/procs/`` — runtime process identity records."""
-        return self._root / "procs"
-
-    @property
     def backups_dir(self) -> Path:
         """``{root}/backups/`` — pre-mutation document snapshots."""
         return self._root / "backups"
@@ -195,6 +189,9 @@ class LibraryLayout:
 
     def patent_facts_json(self, doc_id: str) -> Path:
         return self._doc_file(doc_id, "patent_facts.json")
+
+    def document_tree_json(self, doc_id: str) -> Path:
+        return self._doc_file(doc_id, "document_tree.json")
 
     def crops_dir(self, doc_id: str) -> Path:
         return self._doc_file(doc_id, "crops")

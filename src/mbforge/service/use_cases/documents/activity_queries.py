@@ -11,9 +11,11 @@ from "12 nM for 77-A, structure unresolved" without a second query per row.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 from mbforge.contracts.measurement import (
+    DocumentMeasurementStats,
     MeasurementDatasetStats,
     MeasurementQuery,
 )
@@ -104,21 +106,37 @@ def _document_context(library_root: str | None, doc_id: str) -> dict[str, Any]:
     """Drawings and label coverage for one document, read once per document."""
     repositories = get_repositories(library_root)
     if not doc_id:
-        return {"drawn": set(), "unlabeled": 0, "detections": 0, "grouped": set()}
+        return {
+            "drawn": set(),
+            "unlabeled": {},
+            "detections": 0,
+            "grouped": set(),
+            "unlabeled_pages": set(),
+        }
+    drawn = repositories.measurements.document_label_numbers(doc_id)
+    pages = repositories.measurements.label_evidence_pages(doc_id)
+    unlabeled = {
+        page: repositories.measurements.unlabeled_structure_count(doc_id, page)
+        for page in pages
+    }
     return {
-        "drawn": repositories.measurements.document_label_numbers(doc_id),
-        "unlabeled": repositories.measurements.unlabeled_structure_count(doc_id),
+        "drawn": drawn,
+        "unlabeled": unlabeled,
+        "unlabeled_pages": set(pages),
         "detections": repositories.measurements.document_detection_count(doc_id),
-        "grouped": repositories.measurements.group_caption_designations(doc_id),
+        # A designation a drawing carries is not a caption-only statement, so the
+        # caption set is computed against the drawn labels.
+        "grouped": repositories.measurements.group_caption_designations(doc_id, drawn),
     }
 
 
 def _unattributed_reason(
     designation: str,
     drawn: set[str],
-    unlabeled: int,
+    unlabeled: Mapping[int, int],
     detections: int,
     grouped: set[str] | None = None,
+    page: int | None = None,
 ) -> str:
     """Why one unattributed reading has no structure.
 
@@ -136,7 +154,13 @@ def _unattributed_reason(
         return "designation_group_caption"
     if detections == 0:
         return "document_has_no_detections"
-    if unlabeled > 0:
+    if page is not None and page in unlabeled:
+        if unlabeled[page] > 0:
+            return "label_not_read"
+        # The page that prints this reading carries no unlabelled structure, so
+        # the structure is either elsewhere in the document or never drawn.
+        return "structure_not_on_reading_page"
+    if sum(unlabeled.values()) > 0:
         return "label_not_read"
     return "designation_without_structure"
 
@@ -159,9 +183,12 @@ def list_activity_records(
     a consumer never sees a candidate mixed into the settled readings. Every
     reading is returned, including ones no structure owns; ``attributed`` and
     ``mol_ids`` say whether a molecule can be named.
+
+    An empty *doc_id* reads across the whole library so a caller can answer
+    \"what readings exist in this library\" in one query. The per-document
+    attribution context is empty in that case, so an unattributed reading gets
+    no document-specific reason code.
     """
-    if not doc_id:
-        return []
     readings = list_measurements(
         library_root,
         doc_id=doc_id,
@@ -249,6 +276,7 @@ def list_activity_records(
                         context["unlabeled"],
                         context["detections"],
                         context["grouped"],
+                        int(row.get("page_num") or 0) or None,
                     )
                 ]
             ),
@@ -276,21 +304,37 @@ def dataset_stats(
     ``unattributed`` alone says nothing about whether the gap is fixable, so it
     is split by reason. The classification needs the artifact's entries and the
     document's detection count, which is why it happens here rather than in the
-    database layer.
+    database layer. A library-wide read also fills ``by_document`` with the same
+    counts per document, so finding which documents own the gaps is one call.
     """
     repositories = get_repositories(library_root)
     stats = repositories.measurements.stats(doc_id)
     rows = repositories.measurements.unattributed_readings(doc_id)
 
     by_reason: dict[str, int] = {}
+    by_document: dict[str, dict[str, Any]] = {}
     attached = 0
     context_by_doc: dict[str, dict[str, Any]] = {}
     for row in rows:
+        doc = str(row["doc_id"])
+        bucket = by_document.setdefault(
+            doc,
+            {
+                "total": 0,
+                "attributed": 0,
+                "unattributed": 0,
+                "attached_to_a_designation": 0,
+                "unattributed_by_reason": {},
+            },
+        )
+        bucket["total"] += 1
         if row.get("entry_id") or row.get("reference_key"):
             attached += 1
+            bucket["attached_to_a_designation"] += 1
         if row.get("attributed_id"):
+            bucket["attributed"] += 1
             continue
-        doc = row["doc_id"]
+        bucket["unattributed"] += 1
         if doc not in context_by_doc:
             context_by_doc[doc] = _document_context(library_root, doc)
         context = context_by_doc[doc]
@@ -302,13 +346,25 @@ def dataset_stats(
             context["unlabeled"],
             context["detections"],
             context["grouped"],
+            int(row.get("page_num") or 0) or None,
         )
         by_reason[reason] = by_reason.get(reason, 0) + 1
+        reasons = bucket["unattributed_by_reason"]
+        reasons[reason] = reasons.get(reason, 0) + 1
 
     return stats.model_copy(
         update={
             "attached_to_a_designation": attached,
             "unattributed_by_reason": by_reason,
+            # A scoped read already is the per-document answer; the breakdown
+            # exists for the library-wide call, which the agent uses to avoid
+            # one query per document.
+            "by_document": {}
+            if doc_id
+            else {
+                doc: DocumentMeasurementStats(**bucket)
+                for doc, bucket in by_document.items()
+            },
         }
     )
 

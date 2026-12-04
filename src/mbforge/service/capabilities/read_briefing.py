@@ -39,9 +39,8 @@ class DocumentOverview(BaseModel):
 
 
 class BriefingRun(BaseModel):
-    run_id: str
-    doc_id: str | None = None
-    short_id: str | None = None
+    doc_id: str
+    job_id: str
     status: str
     stages: list[str] = Field(
         default_factory=list,

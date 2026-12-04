@@ -6,7 +6,7 @@ import pytest
 
 from mbforge.service.pipeline.extract.text import (
     _extract_title,
-    extract_layout_text,
+    extract_document,
 )
 from mbforge.service.pipeline.layout.parse import (
     LayoutPage,
@@ -29,13 +29,13 @@ def _stub_layout(monkeypatch: pytest.MonkeyPatch, pages: list[LayoutPage]) -> No
         "mbforge.foundation.inference.hiro_layout.get_hiro", lambda: _Detector()
     )
     monkeypatch.setattr(
-        "mbforge.service.pipeline.layout.parse.parse_pdf_layout",
-        lambda *_args, **_kwargs: pages,
+        "mbforge.service.pipeline.detection.extraction.extract_document_from_pdf",
+        lambda *_args, **_kwargs: (pages, []),
     )
 
 
 def _empty_page() -> LayoutPage:
-    return LayoutPage(page_num=1, width_pt=595.0, height_pt=842.0, dpi=144.0)
+    return LayoutPage(page_num=1, width_pt=595.0, height_pt=842.0, dpi=200.0)
 
 
 def test_layout_extract_refuses_a_document_with_no_text(
@@ -50,7 +50,9 @@ def test_layout_extract_refuses_a_document_with_no_text(
     _stub_layout(monkeypatch, [_empty_page()])
 
     with pytest.raises(LayoutUnavailableError, match="read no text"):
-        extract_layout_text(str(tmp_path / "x.pdf"), doc_id="d")
+        extract_document(
+            str(tmp_path / "x.pdf"), doc_id="d", library_root=str(tmp_path)
+        )
 
 
 # --- Title extraction (WIPO bibliographic first pages) ---

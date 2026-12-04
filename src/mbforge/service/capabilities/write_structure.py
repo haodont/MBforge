@@ -20,7 +20,6 @@ from mbforge.service.capabilities.registry import (
     doc_id_field,
     register,
 )
-from mbforge.service.use_cases.documents.document_refs import short_doc_id
 from mbforge.service.use_cases.documents.library import LibraryStore
 from mbforge.service.use_cases.documents.structure_promotion import promote_structure
 
@@ -53,7 +52,6 @@ class PromoteStructureInput(BaseModel):
 
 class PromoteStructureOutput(BaseModel):
     doc_id: str
-    short_id: str
     mol_id: str
     name: str
     page: int | None = None
@@ -81,7 +79,6 @@ async def promote_structure_capability(
     return CapabilityResult(
         data=PromoteStructureOutput(
             doc_id=request.doc_id,
-            short_id=short_doc_id(request.doc_id),
             **result,
         )
     )

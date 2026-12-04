@@ -36,7 +36,7 @@ from mbforge.foundation.logger import (
     reset_request_path,
     set_request_path,
 )
-from mbforge.foundation.paths import APP_VERSION
+from mbforge.foundation.paths import APP_VERSION, SOURCE_ROOT
 
 logger = get_logger("mbforge.server.app")
 
@@ -70,6 +70,45 @@ def _log_prewarm_done(task: asyncio.Task[dict[str, str]]) -> None:
     exc = task.exception()
     if exc is not None:
         logger.warning("Background model prewarm failed: %s", exc)
+
+
+def _agent_requested() -> bool:
+    """The Python agent starts with the backend unless explicitly disabled.
+
+    ``MBFORGE_AGENT`` is the switch; ``MBFORGE_AGENT_RELAY`` is the name older
+    launchers already export and keeps working. Any other value (including
+    unset) starts the in-process agent, because there is no Node build left to
+    wait for.
+    """
+    value = (
+        os.environ.get("MBFORGE_AGENT") or os.environ.get("MBFORGE_AGENT_RELAY") or "on"
+    )
+    return value.strip().lower() not in ("0", "off", "false", "no")
+
+
+async def _start_agent(app: FastAPI) -> bool:
+    """Best-effort agent start: a missing provider config leaves /state failed."""
+    if not _agent_requested():
+        return False
+    session = getattr(app.state, "agent_session", None)
+    if session is None:
+        return False
+    try:
+        await session.start()
+    except Exception as exc:  # noqa: BLE001 - the API must serve even when the agent cannot
+        logger.warning("Python agent failed to start: %s", exc)
+        return False
+    return True
+
+
+async def _stop_agent(app: FastAPI) -> None:
+    session = getattr(app.state, "agent_session", None)
+    if session is None:
+        return
+    try:
+        await session.stop()
+    except Exception as exc:  # noqa: BLE001 - shutdown must not be blocked by the agent
+        logger.warning("Python agent did not shut down cleanly: %s", exc)
 
 
 class SPAStaticFiles(StaticFiles):
@@ -116,9 +155,7 @@ async def lifespan(app: FastAPI):
     from mbforge.server.ingest import worker
 
     cfg = load_global_config()
-    port = int(os.environ.get("MBFORGE_PORT", "18792"))
 
-    # Register this process and sweep stale entries
     if cfg.library_root:
         from mbforge.db.sqlite.database import DatabaseManager
 
@@ -126,29 +163,10 @@ async def lifespan(app: FastAPI):
         # Initialize it before scheduling the worker so a newly created or
         # previously empty library.db cannot reach the reclaim query first.
         DatabaseManager.get(cfg.library_root).initialize()
-
-        from mbforge.server.process import ProcessRegistry, find_orphans, reap
-
-        registry = ProcessRegistry.get(cfg.library_root)
-        registry.register("server", port=port)
-        registry.sweep_stale()
-
-        # Auto-reap blocking orphans (if enabled in config)
-        auto_reap = getattr(cfg.process, "auto_reap_orphans", True)
-        if auto_reap:
-            orphans = find_orphans(cfg.library_root, port)
-            for candidate in [o for o in orphans if o.blocking]:
-                result = reap(candidate, dry_run=False, grace=5.0)
-                logger.info(
-                    "Auto-reaped orphan PID %d: %s — %s",
-                    candidate.pid,
-                    result.action,
-                    result.reason,
-                )
-
         worker.ensure_queue_worker(cfg.library_root)
 
     prewarm_task: asyncio.Task[dict[str, str]] | None = None
+    agent_started = await _start_agent(app)
     if os.environ.get("MBFORGE_PREWARM_MODELS") == "1":
         from mbforge.foundation.inference.prewarm import prewarm_models
 
@@ -164,6 +182,9 @@ async def lifespan(app: FastAPI):
         # shutdown, aborting graceful shutdown with a CancelledError traceback.
         if prewarm_task is not None and not prewarm_task.done():
             prewarm_task.cancel()
+
+        if agent_started:
+            await _stop_agent(app)
 
         # Ordered shutdown: workers → executor drain → backends → registry
         from mbforge.server.process import orchestrate_shutdown
@@ -264,7 +285,7 @@ async def _unhandled_error_handler(request: Request, exc: Exception) -> JSONResp
         "Unhandled on %s: %s",
         request.url.path,
         exc,
-        exc_info=True,
+        exc_info=exc,
         extra={
             "mbforge_error_code": "internal_error",
             "mbforge_status_code": 500,
@@ -337,6 +358,7 @@ def create_app(serve_frontend: bool | None = None) -> FastAPI:
         version=APP_VERSION,
         lifespan=lifespan,
     )
+    app.state.started_at = time.time()
 
     app.add_middleware(
         CORSMiddleware,
@@ -355,59 +377,29 @@ def create_app(serve_frontend: bool | None = None) -> FastAPI:
     # router-level middleware to ensure it covers all routes).
     app.middleware("http")(_request_path_middleware)
 
-    # Register all routers
-    from mbforge.api.http import capabilities, review
+    # Register all routers. The workbench is a display surface plus explicit
+    # human-owned writes: the §4 session actions under /api/v1/agent and model
+    # profiles under /api/v1/settings. The PDF -> CSV upload is the one
+    # byte-transport exception; it checks the same capability token.
+    from mbforge.api.http import agent as agent_http
+    from mbforge.api.http import capabilities, review, sar
     from mbforge.api.http.api_surface import FastApiSurfaceProvider
-    from mbforge.api.http.documents import (
-        activity,
-        documents,
-        library,
-        pdf,
-        pdf_render,
-    )
+    from mbforge.api.http.documents import library, pdf
     from mbforge.api.http.documents import (
         project_docs as docs_router,
     )
-    from mbforge.api.http.molecule import (
-        chem,
-        moldet,
-        molecule,
-        molparser,
-    )
-    from mbforge.api.http.pipeline import detection_cache, pipeline
-    from mbforge.api.http.system import (
-        diagnostics,
-        events,
-        health,
-        models,
-        readiness,
-        resource,
-        settings,
-    )
+    from mbforge.api.http.molecule import chem, molecule
+    from mbforge.api.http.pipeline import pipeline
+    from mbforge.api.http.system import diagnostics, health, settings
 
     app.include_router(library.router, prefix="/api/v1/library", tags=["library"])
-    app.include_router(
-        activity.router, prefix="/api/v1/activities", tags=["activities"]
-    )
-    app.include_router(documents.router, prefix="/api/v1/documents", tags=["documents"])
     app.include_router(pipeline.router, prefix="/api/v1/pipeline", tags=["pipeline"])
     app.include_router(molecule.router, prefix="/api/v1/molecule", tags=["molecule"])
     app.include_router(chem.router, prefix="/api/v1/chem", tags=["chem"])
-    app.include_router(
-        detection_cache.router, prefix="/api/v1/detection-cache", tags=["detection"]
-    )
-    app.include_router(settings.router, prefix="/api/v1/settings", tags=["settings"])
     app.include_router(health.router, prefix="/api/v1", tags=["health"])
-    app.include_router(readiness.router, prefix="/api/v1", tags=["readiness"])
-    app.include_router(
-        readiness.diagnostics_router,
-        prefix="/api/v1/diagnostics",
-        tags=["diagnostics"],
-    )
-    app.include_router(resource.router, prefix="/api/v1", tags=["resource"])
-    app.include_router(events.router, prefix="/api/v1/events", tags=["events"])
     app.include_router(pdf.router, prefix="/api/v1/pdf", tags=["pdf"])
     app.include_router(review.router, prefix="/api/v1/review", tags=["review"])
+    app.include_router(sar.router, prefix="/api/v1/sar", tags=["sar"])
     app.include_router(
         capabilities.router, prefix="/api/v1/capabilities", tags=["capabilities"]
     )
@@ -415,19 +407,35 @@ def create_app(serve_frontend: bool | None = None) -> FastAPI:
         diagnostics.router, prefix="/api/v1/diagnostics", tags=["diagnostics"]
     )
     app.include_router(docs_router.router, prefix="/api/v1/docs/pages", tags=["docs"])
-    # Local model routes — registered on the main app with correct prefixes.
-    # Do NOT mount a model-server FastAPI app under /api/v1/models: a separate
-    # assembly with absolute /api/v1/* prefixes would double-prefix.
-    app.include_router(moldet.router, prefix="/api/v1/moldet", tags=["moldet"])
-    app.include_router(molparser.router, prefix="/api/v1/molparser", tags=["molparser"])
-    app.include_router(models.router, prefix="/api/v1/models", tags=["models"])
-    # pdf_render adds /render-pages only; /figure-bboxes lives on pdf.router
-    # (registered above) with the hardened library_root/doc_id contract.
-    app.include_router(pdf_render.router, prefix="/api/v1/pdf", tags=["pdf-render"])
+    app.include_router(agent_http.router, prefix="/api/v1/agent", tags=["agent"])
+    app.include_router(settings.router, prefix="/api/v1/settings", tags=["settings"])
 
     # Snapshot the live route/request contract once, after every router is
     # mounted, for the read-only get_api_surface capability.
     app.state.api_surface = FastApiSurfaceProvider(app)
+
+    # The agent: one event ring plus the in-process Python session. Mounted
+    # unconditionally so /api/v1/agent/state can honestly report "offline"; the
+    # lifespan starts it unless MBFORGE_AGENT=off.
+    from mbforge.foundation.config import load_global_config
+    from mbforge.server.agent_host.event_hub import EventHub
+    from mbforge.server.agent_host.event_log import event_log_path
+    from mbforge.server.agent_host.python_agent import (
+        PythonAgentSession,
+        agent_env,
+        backend_url_from_env,
+    )
+
+    app.state.event_hub = EventHub()
+    _agent_env = agent_env()
+    _library_root = load_global_config().library_root or str(SOURCE_ROOT / "library")
+    app.state.agent_session = PythonAgentSession(
+        app.state.event_hub,
+        library_root=_library_root,
+        backend_url=backend_url_from_env(),
+        workspace=SOURCE_ROOT,
+        event_log=event_log_path(_agent_env),
+    )
 
     # Serve React frontend in production
     # Priority: FRONTEND_DIST env > dev path

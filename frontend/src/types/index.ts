@@ -28,7 +28,7 @@ export interface DocumentEntry {
   moldet_pages?: number[]
 }
 
-export type PdfSidePaneTab = 'evidence' | 'molecules' | 'analysis'
+export type PdfSidePaneTab = 'evidence' | 'molecules' | 'analysis' | 'toc'
 
 export interface SearchResult {
   id: string
@@ -121,6 +121,8 @@ export interface ExtractionResult {
   mol_img_path: string | null
   status: 'pending' | 'confirmed' | 'rejected' | 'done'
   is_quick_scan?: boolean
+  /** Example section owning this structure by canonical reading order. */
+  section_id?: string
   properties: Record<string, unknown>
 }
 

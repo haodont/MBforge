@@ -16,10 +16,10 @@ from pathlib import Path
 
 import pytest
 
+from mbforge.db.source_evidence import persist_source_evidence
 from mbforge.db.sqlite.database import DatabaseManager
 from mbforge.domain.evidence import SourceEvidence
 from mbforge.foundation.errors import ConflictError, NotFoundError
-from mbforge.db.source_evidence import persist_source_evidence
 from mbforge.service.use_cases.documents.structure_promotion import promote_structure
 
 _DOC_ID = "doc-promote"

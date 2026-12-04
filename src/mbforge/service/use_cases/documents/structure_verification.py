@@ -30,7 +30,7 @@ DEFAULT_TOLERANCE_DA = 0.6
 _LABEL_PROPERTY_KEYS: tuple[str, ...] = (
     "ocr_labels_primary",
     "ocr_labels",
-    "raw_coref_label",
+    "raw_label",
     "normalized_label",
     "label",
     "formula_label",
@@ -91,10 +91,7 @@ def _chemistry(smiles: str) -> dict[str, Any]:
     fragment a printed ``[M+H]+`` ion actually weighs. A hydrochloride stored as
     ``Cl.`` therefore reports both, and the mass check compares the parent.
     """
-    from mbforge.service.pipeline.detection.label_recovery import (
-        exact_mass,
-        largest_fragment_mol,
-    )
+    from mbforge.foundation.chemistry import exact_mass, largest_fragment_mol
 
     result: dict[str, Any] = {
         "formula": "",

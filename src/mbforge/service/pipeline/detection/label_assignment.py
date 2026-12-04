@@ -46,15 +46,12 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
-from enum import StrEnum
-from math import hypot
 
+from mbforge.service.pipeline.detection import bbox_geometry as geometry
+from mbforge.service.pipeline.detection.bbox_geometry import BBox, OffsetClass
 from mbforge.service.pipeline.detection.label_normalization import (
-    normalize_coref_label,
+    normalize_label,
 )
-
-#: Box in the page-image frame: ``(x0, y0, x1, y1)``, origin top-left, y down.
-BBox = tuple[float, float, float, float]
 
 #: A read this confident may help infer the page's print convention. Below it
 #: the read is still allowed to claim a drawing, it just cannot be evidence for
@@ -75,21 +72,6 @@ _MAX_NORMALIZED_GAP = 0.75
 #: farther away. Equal distances stay ambiguous instead of being decided by
 #: input order.
 _AMBIGUITY_RATIO = 1.5
-#: A designation printed above or below a drawing may be off-centre along x by
-#: up to this fraction of the drawing's width and still belong to its column.
-_BAND_ALIGN_FRACTION = 0.75
-#: Guards the normalisations against a degenerate (zero-size) box.
-_MIN_SPAN = 1.0
-
-
-class OffsetClass(StrEnum):
-    """Where a designation's centre sits relative to the drawing's box."""
-
-    ABOVE = "above"
-    BELOW = "below"
-    LEFT = "left"
-    RIGHT = "right"
-    INSIDE = "inside"
 
 
 @dataclass(frozen=True)
@@ -219,98 +201,14 @@ class _Outcome:
     contested: tuple[str, ...] = ()
 
 
-def _ordered(bbox: Sequence[float]) -> BBox:
-    """Return *bbox* as floats with ``x0 <= x1`` and ``y0 <= y1``."""
-    x0, y0, x1, y1 = (float(value) for value in bbox)
-    return (min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1))
-
-
-def _center(bbox: BBox) -> tuple[float, float]:
-    return ((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0)
-
-
-def _span(bbox: BBox) -> tuple[float, float]:
-    return (bbox[2] - bbox[0], bbox[3] - bbox[1])
-
-
-def _outward(value: float, low: float, high: float) -> float:
-    """How far *value* lies outside ``[low, high]``; 0 when inside."""
-    if value < low:
-        return low - value
-    if value > high:
-        return value - high
-    return 0.0
-
-
-def _overlap(low_a: float, high_a: float, low_b: float, high_b: float) -> float:
-    """Length shared by two 1-D spans; 0 when they are disjoint."""
-    return max(0.0, min(high_a, high_b) - max(low_a, low_b))
-
-
-def _gap(label: BBox, structure: BBox) -> float:
-    """Straight-line gap between two boxes; 0 when they overlap or touch."""
-    gap_x = max(0.0, max(label[0], structure[0]) - min(label[2], structure[2]))
-    gap_y = max(0.0, max(label[1], structure[1]) - min(label[3], structure[3]))
-    return hypot(gap_x, gap_y)
-
-
-def _normalized_gap(label: BBox, structure: BBox) -> float:
-    """The gap in units of the drawing's larger side, so layout scale drops out."""
-    width, height = _span(structure)
-    return _gap(label, structure) / max(width, height, _MIN_SPAN)
-
-
-def _offset_class(label: BBox, structure: BBox) -> OffsetClass:
-    """Classify where the print sits relative to the drawing.
-
-    The axis a print leaves the box by, measured in the box's own units, is the
-    axis that names the position. A number printed at the top-left corner of a
-    drawing is therefore ``ABOVE`` when it clears the top edge by more than it
-    clears the left edge — corner prints are inherently ambiguous, and the
-    larger outward clearance is the deterministic answer.
-    """
-    label_x, label_y = _center(label)
-    width, height = _span(structure)
-    horizontal = _outward(label_x, structure[0], structure[2]) / max(width, _MIN_SPAN)
-    vertical = _outward(label_y, structure[1], structure[3]) / max(height, _MIN_SPAN)
-    if horizontal == 0.0 and vertical == 0.0:
-        return OffsetClass.INSIDE
-    if horizontal >= vertical:
-        return OffsetClass.LEFT if label_x < structure[0] else OffsetClass.RIGHT
-    return OffsetClass.ABOVE if label_y < structure[1] else OffsetClass.BELOW
-
-
-def _band_aligned(offset_class: OffsetClass, label: BBox, structure: BBox) -> bool:
-    """Whether the read's baseline band lines up with the drawing's box.
-
-    A number printed above a drawing belongs to that drawing's column, so its
-    x-span must overlap the drawing's or its centre stay within the drawing's
-    own width of the drawing's centre; a number printed beside it must line up
-    vertically instead. A read that misses the band by more than that belongs to
-    a different column or row.
-    """
-    label_x, label_y = _center(label)
-    structure_x, structure_y = _center(structure)
-    width, height = _span(structure)
-    if offset_class in (OffsetClass.ABOVE, OffsetClass.BELOW):
-        return _overlap(label[0], label[2], structure[0], structure[2]) > 0.0 or abs(
-            label_x - structure_x
-        ) <= _BAND_ALIGN_FRACTION * max(width, _MIN_SPAN)
-    if offset_class in (OffsetClass.LEFT, OffsetClass.RIGHT):
-        return _overlap(label[1], label[3], structure[1], structure[3]) > 0.0 or abs(
-            label_y - structure_y
-        ) <= _BAND_ALIGN_FRACTION * max(height, _MIN_SPAN)
-    return True
-
-
 def _claim(
     print_box: _Print, structure: _Structure, convention: LabelConvention | None
 ) -> _Claim | None:
     """Score one print against one drawing, or reject the pair outright."""
-    offset_class = _offset_class(print_box.bbox, structure.bbox)
-    if not _band_aligned(offset_class, print_box.bbox, structure.bbox):
+    offset_class = geometry.offset_class(print_box.bbox, structure.bbox)
+    if not geometry.band_aligned(offset_class, print_box.bbox, structure.bbox):
         return None
-    gap = _normalized_gap(print_box.bbox, structure.bbox)
+    gap = geometry.normalized_gap(print_box.bbox, structure.bbox)
     if gap > _MAX_NORMALIZED_GAP:
         return None
     canonical = convention is None or offset_class in convention.offset_classes
@@ -353,20 +251,6 @@ def _split_print(claims: Sequence[_Claim]) -> tuple[_Claim | None, tuple[str, ..
     return winner, ()
 
 
-def _intersects(a: BBox, b: BBox) -> bool:
-    """Whether two boxes share any area (a touching edge does not count)."""
-    return (
-        _overlap(a[0], a[2], b[0], b[2]) > 0.0
-        and _overlap(a[1], a[3], b[1], b[3]) > 0.0
-    )
-
-
-def _inside(inner: BBox, outer: BBox) -> bool:
-    """Whether *inner*'s centre lies within *outer*."""
-    x, y = _center(inner)
-    return outer[0] <= x <= outer[2] and outer[1] <= y <= outer[3]
-
-
 def _seed(
     print_box: _Print, structures: Sequence[_Structure]
 ) -> tuple[OffsetClass, _Structure] | None:
@@ -384,9 +268,13 @@ def _seed(
       by a wide margin. A number between two drawings is exactly the case the
       convention is meant to resolve, so it cannot also define the convention.
     """
-    touching = [item for item in structures if _intersects(print_box.bbox, item.bbox)]
+    touching = [
+        item for item in structures if geometry.intersects(print_box.bbox, item.bbox)
+    ]
     if touching:
-        if len(touching) != 1 or not _inside(print_box.bbox, touching[0].bbox):
+        if len(touching) != 1 or not geometry.center_inside(
+            print_box.bbox, touching[0].bbox
+        ):
             return None
         return OffsetClass.INSIDE, touching[0]
     nearest = _claims(print_box, structures, None)
@@ -440,7 +328,7 @@ def _designation_key(text: str) -> str:
     not recognize still gets a whitespace-collapsed key so it can be reported
     instead of silently dropped.
     """
-    normalized = normalize_coref_label(text)
+    normalized = normalize_label(text)
     if normalized is not None:
         return normalized.normalized
     return " ".join(text.split())
@@ -454,7 +342,7 @@ def _place_structures(structures: Sequence[StructureBox]) -> list[_Structure]:
         if not structure_id or structure_id in placed:
             continue
         placed[structure_id] = _Structure(
-            structure_id=structure_id, bbox=_ordered(structure.bbox), order=0
+            structure_id=structure_id, bbox=geometry.ordered(structure.bbox), order=0
         )
     ordered = sorted(placed.values(), key=lambda item: (item.bbox[1], item.bbox[0]))
     return [replace(structure, order=order) for order, structure in enumerate(ordered)]
@@ -470,7 +358,7 @@ def _place_prints(labels: Sequence[LabelRead]) -> list[_Print]:
         placed.append(
             _Print(
                 key=_designation_key(text),
-                bbox=_ordered(label.bbox),
+                bbox=geometry.ordered(label.bbox),
                 confidence=float(label.confidence),
                 order=0,
             )

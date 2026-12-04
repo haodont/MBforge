@@ -1,27 +1,31 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { CheckIcon, ExternalLinkIcon, RefreshCwIcon, TrashIcon, XIcon } from '@/components/icons'
+import { useNavigate } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
+import { ExternalLinkIcon, RefreshCwIcon } from '@/components/icons'
+import Badge from '@/components/ui/Badge'
 import Button from '@/components/ui/Button'
 import Chip from '@/components/ui/Chip'
-import ConfirmDialog from '@/components/ui/ConfirmDialog'
 import EmptyState from '@/components/ui/EmptyState'
 import IconButton from '@/components/ui/IconButton'
 import InlineAlert from '@/components/ui/InlineAlert'
+import Input from '@/components/ui/Input'
 import Pagination from '@/components/ui/Pagination'
 import Select from '@/components/ui/Select'
+import { toast } from '@/components/ui/Toast'
 import { cropImageUrl } from '@/api/http/library'
-import { type DesignationUnboundCandidate, type ReviewAction, type ReviewDecisionItem, type ReviewKind, type ReviewQueueItem, type ReviewStatus } from '@/api/http/review'
-import { useReviewClearAll, useReviewDecide, useReviewHistory, useReviewItem, useReviewQueue, useReviewStats, toQueueItems } from '@/api/query/hooks/useReview'
+import { decideReview, type DesignationUnboundCandidate, type ReviewKind, type ReviewQueueItem, type ReviewStatus } from '@/api/http/review'
+import { useReviewHistory, useReviewItem, useReviewQueue, useReviewStats, toQueueItems } from '@/api/query/hooks/useReview'
+import { queryKeys } from '@/api/query/keys'
 import { useAppContext } from '@/context/AppContext'
 import { useReviewHotkeys } from '@/hooks/useReviewHotkeys'
-import { showToast } from '@/hooks/useToast'
 import { getUserFacingError } from '@/utils/errors'
 import { shortDocId } from '@/utils/documentId'
 import ReviewCandidateCard from './ReviewCandidateCard'
 import ReviewEvidenceComparison from './ReviewEvidenceComparison'
 import './ReviewCenter.css'
 
-const KINDS: Array<'all' | ReviewKind> = ['all', 'low_conf_molecule', 'review_required', 'unparsable_smiles', 'missing_evidence', 'ambiguous_coref', 'smiles_correction', 'ai_review', 'designation_unbound']
+const KINDS: Array<'all' | ReviewKind> = ['all', 'low_conf_molecule', 'review_required', 'unparsable_smiles', 'missing_evidence', 'ambiguous_label', 'smiles_correction', 'ai_review', 'designation_unbound', 'table_cell_ocr']
 const PAGE_SIZE = 25
 
 /** Read the queue location a link asked for: ``/review?kind=&status=&id=``.
@@ -47,6 +51,46 @@ function labelForKind(kind: string, t: (key: string) => string): string {
   return t(`review.kind.${kind}`)
 }
 
+function payloadText(payload: Record<string, unknown>, key: string): string {
+  const value = payload[key]
+  return typeof value === 'string' ? value : ''
+}
+
+function payloadTextList(payload: Record<string, unknown>, key: string): string[] {
+  const value = payload[key]
+  return Array.isArray(value)
+    ? value.filter((entry): entry is string => typeof entry === 'string')
+    : []
+}
+
+/** A choice the backend already prefers, when the item offers one. */
+function defaultChoice(item: ReviewQueueItem | null): string {
+  if (!item) return ''
+  if (item.kind === 'ambiguous_label') {
+    const labels = payloadTextList(item.payload, 'ocr_labels')
+    const primary = payloadText(item.payload, 'label_primary')
+    return primary && labels.includes(primary) ? primary : labels[0] ?? ''
+  }
+  if (item.kind === 'smiles_correction') {
+    return payloadText(item.payload, 'suggested_smiles')
+  }
+  return ''
+}
+
+/** A hand-off prompt that names the exact queue item the agent must ask about. */
+function conversationDraft(item: ReviewQueueItem, t: (key: string, options?: Record<string, unknown>) => string): string {
+  const context = [item.doc_id, item.page ? `p.${item.page}` : ''].filter(Boolean).join(' · ') || '—'
+  return t('review.conversationDraft', {
+    kind: labelForKind(item.kind, t),
+    title: item.name || item.smiles || item.id,
+    context,
+    id: item.id,
+  })
+}
+
+/** The review queue: what needs a human, the evidence to decide it with, and
+ *  the person's own confirm/reject. The conversation remains the path when an
+ *  item needs more context than the page shows. */
 export default function ReviewCenter() {
   const { t } = useTranslation()
   const { libraryRoot, openTab } = useAppContext()
@@ -55,8 +99,6 @@ export default function ReviewCenter() {
   const [status, setStatus] = useState<ReviewStatus | ''>(seed.status || 'pending')
   const [page, setPage] = useState(1)
   const [selectedId, setSelectedId] = useState<string | null>(seed.id)
-  const [selected, setSelected] = useState<Set<string>>(new Set())
-  const [clearConfirmOpen, setClearConfirmOpen] = useState(false)
 
   const filters = useMemo<{ kind?: ReviewKind; status?: ReviewStatus; page: number; pageSize: number }>(() => ({
     kind: kind === 'all' ? undefined : kind,
@@ -69,29 +111,13 @@ export default function ReviewCenter() {
   const statsQuery = useReviewStats(libraryRoot)
   const linkedKind: ReviewKind | null = kind === 'all' ? 'designation_unbound' : kind
   const linkedQuery = useReviewItem(libraryRoot, linkedKind, seed.id)
-  const decideMutation = useReviewDecide()
-  const clearAllMutation = useReviewClearAll()
 
   const items = toQueueItems(queueQuery.data?.items)
   const linkedItem = linkedQuery.data ?? null
   const total = queueQuery.data?.total ?? 0
   const pending = statsQuery.data?.pending ?? 0
-  const loading = queueQuery.isFetching || decideMutation.isPending || clearAllMutation.isPending
+  const loading = queueQuery.isFetching
   const error = queueQuery.error ? getUserFacingError(queueQuery.error) : null
-
-  const clearAll = useCallback(async () => {
-    if (!libraryRoot) return
-    setClearConfirmOpen(false)
-    try {
-      const result = await clearAllMutation.mutateAsync(libraryRoot)
-      showToast(t('review.clearAllDone', { count: result.deleted_items }), 'success')
-      setPage(1)
-      setSelected(new Set())
-      setSelectedId(null)
-    } catch (err) {
-      showToast(`${t('review.clearAllFailed')}: ${getUserFacingError(err)}`, 'error')
-    }
-  }, [libraryRoot, clearAllMutation, t])
 
   // Keep the selection valid as the queue changes (filter/page switch).
   useEffect(() => {
@@ -100,19 +126,10 @@ export default function ReviewCenter() {
       return
     }
     setSelectedId(current => items.some(item => item.id === current) ? current : items[0]?.id ?? null)
-    setSelected(new Set())
   }, [items, linkedItem, seed.id])
 
   const selectedItem = items.find(item => item.id === selectedId) ?? linkedItem
-  const selectedItems = useMemo(
-    () => items.filter(item => selected.has(item.id)).map(item => ({ kind: item.kind, id: item.id })),
-    [items, selected],
-  )
   const totalPages = Math.max(1, Math.ceil(total / PAGE_SIZE))
-  const decide = useCallback(async (action: ReviewAction, decisionItems: ReviewDecisionItem[] = selectedItems) => {
-    if (!libraryRoot || decisionItems.length === 0) return
-    await decideMutation.mutateAsync({ libraryRoot, items: decisionItems, action })
-  }, [libraryRoot, decideMutation, selectedItems])
   const move = useCallback((offset: number) => {
     if (items.length === 0) return
     const index = items.findIndex(item => item.id === selectedId)
@@ -122,8 +139,6 @@ export default function ReviewCenter() {
   useReviewHotkeys(Boolean(selectedItem), {
     onNext: () => move(1),
     onPrevious: () => move(-1),
-    onConfirm: () => { if (selectedItem) void decide('confirm', [{ kind: selectedItem.kind, id: selectedItem.id }]) },
-    onReject: () => { if (selectedItem) void decide('reject', [{ kind: selectedItem.kind, id: selectedItem.id }]) },
   })
 
   const openSource = (item: ReviewQueueItem, evidenceId?: string) => {
@@ -146,10 +161,10 @@ export default function ReviewCenter() {
       <div className="review-center__header">
         <div><h1>{t('review.title')}</h1><span className="review-center__pending">{t('review.pending', { count: pending })}</span></div>
         <div className="review-center__header-actions">
-          <Button variant="danger" icon={<TrashIcon size={15} />} onClick={() => setClearConfirmOpen(true)} disabled={clearAllMutation.isPending || pending === 0}>{t('review.clearAll')}</Button>
           <IconButton size={32} ariaLabel={t('review.refresh')} title={t('review.refresh')} onClick={() => void queueQuery.refetch()} disabled={loading}><RefreshCwIcon size={15} /></IconButton>
         </div>
       </div>
+      <InlineAlert tone="info">{t('review.decideHint')}</InlineAlert>
       <div className="review-center__toolbar">
         <div className="review-center__chips" aria-label={t('review.kindFilter')}>
           {KINDS.map(value => <Chip key={value} label={labelForKind(value, t)} active={kind === value} onClick={() => { setKind(value); setPage(1) }} />)}
@@ -164,22 +179,13 @@ export default function ReviewCenter() {
             ]} />
         </label>
       </div>
-      {selected.size > 0 && (
-        <div className="review-center__bulk"><span>{t('review.selected', { count: selected.size })}</span>
-          <div className="review-center__bulk-actions">
-            <Button size="sm" icon={<CheckIcon size={14} />} onClick={() => void decide('confirm')}>{t('review.confirm')}</Button>
-            <Button size="sm" icon={<XIcon size={14} />} onClick={() => void decide('reject')}>{t('review.reject')}</Button>
-          </div>
-        </div>
-      )}
       {error && <InlineAlert tone="danger">{error}</InlineAlert>}
       <div className="review-center__layout">
         <section className="review-center__list" aria-label={t('review.queue')}>
           {items.length === 0 && !loading && <EmptyState message={t('review.empty')} />}
           {items.map(item => (
             <button type="button" key={`${item.kind}:${item.id}`} className={`review-center__row${item.id === selectedId ? ' is-selected' : ''}`} onClick={() => setSelectedId(item.id)}>
-              <input type="checkbox" aria-label={t('review.selectItem', { name: item.name ?? item.id })} checked={selected.has(item.id)} onChange={event => { event.stopPropagation(); setSelected(current => { const next = new Set(current); if (event.target.checked) next.add(item.id); else next.delete(item.id); return next }) }} onClick={event => event.stopPropagation()} />
-              <span className="review-center__row-main"><span className="review-center__row-title">{item.name || item.smiles || item.id}</span><span className="review-center__row-meta">{labelForKind(item.kind, t)}{item.doc_id ? ` · ${shortDocId(item.doc_id)}` : ''}{item.page ? ` · p.${item.page}` : ''}</span></span>
+              <span className="review-center__row-main"><span className="review-center__row-title">{item.name || item.smiles || item.id}</span><span className="review-center__row-meta">{labelForKind(item.kind, t)}{item.doc_id ? ` · ${shortDocId(item.doc_id)}` : ''}{item.page ? ` · p.${item.page}` : ''}{item.necessity && <Badge tone={item.necessity.level === 'blocking' ? 'warning' : item.necessity.level === 'quality' ? 'info' : 'neutral'}>{t(`review.necessity.${item.necessity.level}`)}</Badge>}</span></span>
               <span className="review-center__status">{t(`review.status.${item.status}`)}</span>
             </button>
           ))}
@@ -187,60 +193,143 @@ export default function ReviewCenter() {
             <Pagination current={page} total={totalPages} pageSize={PAGE_SIZE} totalItems={total} onChange={setPage} />
           </div>
         </section>
-        <ReviewDetail item={selectedItem} t={t} onDecide={(action, choice) => {
-          if (!selectedItem) return
-          const decisionItem: ReviewDecisionItem = { kind: selectedItem.kind, id: selectedItem.id }
-          if (choice) decisionItem.choice = choice
-          void decide(action, [decisionItem])
-        }} onOpenSource={openSource} libraryRoot={libraryRoot} busy={decideMutation.isPending} />
+        <ReviewDetail key={selectedItem ? `${selectedItem.kind}:${selectedItem.id}` : 'none'} item={selectedItem} t={t} onOpenSource={openSource} libraryRoot={libraryRoot} />
       </div>
-      <ConfirmDialog open={clearConfirmOpen} title={t('review.clearAll')} message={t('review.clearAllConfirm')} confirmLabel={t('review.clearAll')} danger loading={clearAllMutation.isPending} onConfirm={() => void clearAll()} onCancel={() => setClearConfirmOpen(false)} />
     </main>
   )
 }
 
-function ReviewDetail({ item, t, onDecide, onOpenSource, libraryRoot, busy }: { item: ReviewQueueItem | null; t: (key: string, options?: Record<string, unknown>) => string; onDecide: (action: ReviewAction, choice?: string | null) => void; onOpenSource: (item: ReviewQueueItem, evidenceId?: string) => void; libraryRoot: string; busy: boolean }) {
-  const [choice, setChoice] = useState<string | null>(null)
-  const itemId = item?.id ?? null
+function ReviewDetail({ item, t, onOpenSource, libraryRoot }: { item: ReviewQueueItem | null; t: (key: string, options?: Record<string, unknown>) => string; onOpenSource: (item: ReviewQueueItem, evidenceId?: string) => void; libraryRoot: string }) {
   const { data: history = [] } = useReviewHistory(libraryRoot, item ? item.id : null)
-  useEffect(() => { setChoice(null) }, [itemId])
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const [reason, setReason] = useState('')
+  const [choice, setChoice] = useState(() => defaultChoice(item))
+  const [deciding, setDeciding] = useState(false)
+  const [decisionError, setDecisionError] = useState<string | null>(null)
   if (!item) return <section className="review-center__detail"><p className="review-center__empty">{t('review.selectPrompt')}</p></section>
+  const pending = item.status === 'pending'
+  const needsChoice = pending && item.kind === 'designation_unbound' && !choice
+  const decide = async (action: 'confirm' | 'reject') => {
+    if (!pending || deciding) return
+    setDeciding(true)
+    setDecisionError(null)
+    try {
+      const result = await decideReview(libraryRoot, {
+        kind: item.kind,
+        itemId: item.id,
+        action,
+        reason: reason.trim(),
+        choice: choice || null,
+      })
+      if (result.updated === 0) {
+        setDecisionError(payloadText(result.results[0] ?? {}, 'error') || t('review.decisionFailed'))
+        return
+      }
+      toast.success(t(action === 'confirm' ? 'review.confirmed' : 'review.rejected'))
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.review.all }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.molecules.all }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.documents.all }),
+      ])
+    } catch (err) {
+      setDecisionError(getUserFacingError(err, t('review.decisionFailed')))
+    } finally {
+      setDeciding(false)
+    }
+  }
   const display = (value: unknown): string => typeof value === 'string' || typeof value === 'number' ? String(value) : ''
   const cropUrl = item.doc_id && item.crop_relpath ? cropImageUrl(item.doc_id, item.crop_relpath, libraryRoot) : null
-  const coref = item.kind === 'ambiguous_coref' ? (item.payload as { ocr_labels?: string[]; coref_primary?: string }) : null
+  const labels = item.kind === 'ambiguous_label' ? (item.payload as { ocr_labels?: string[]; label_primary?: string }) : null
   // An AI proposal is shown as a before/after pair: the value the store holds
   // beside the value the assistant suggests, so the reviewer sees the change.
   const aiPayload = item.kind === 'ai_review' ? (item.payload as { proposal?: { target_kind?: string; target_id?: string; field?: string; after?: string; rationale?: string }; before_actual?: string }) : null
-  // A reading with no bound structure: the reviewer picks one of the drawn candidates.
+  // A reading with no bound structure: the drawn candidates it could bind to.
   const unbound = item.kind === 'designation_unbound'
     ? (item.payload as { designation?: string; candidates?: DesignationUnboundCandidate[] })
+    : null
+  const tableCell = item.kind === 'table_cell_ocr'
+    ? (item.payload as { text?: string; row?: number; column?: number; confidence?: number; source?: string })
     : null
   const aiProposal = aiPayload?.proposal ?? null
   return <section className="review-center__detail" aria-label={t('review.detail')}>
     <h2>{item.name || item.smiles || item.id}</h2>
     <div className="review-center__detail-meta">{labelForKind(item.kind, t)} · {t(`review.status.${item.status}`)}{item.confidence !== null ? ` · ${Math.round(item.confidence * 100)}%` : ''}</div>
+    {item.necessity && (
+      <InlineAlert
+        tone={item.necessity.level === 'blocking' ? 'warning' : 'info'}
+        title={t(`review.necessity.${item.necessity.level}`)}
+        style={{ marginTop: 10 }}
+      >
+        {t(`review.necessity.reason.${item.necessity.reason}`)} · {t(`review.necessity.effect.${item.necessity.sar_effect}`)}
+      </InlineAlert>
+    )}
     <div className="review-center__detail-actions">
-      <Button size="sm" icon={<CheckIcon size={14} />} disabled={item.status !== 'pending' || busy} onClick={() => onDecide('confirm', choice)}>{t('review.confirm')}</Button>
-      <Button size="sm" icon={<XIcon size={14} />} disabled={item.status !== 'pending' || busy} onClick={() => onDecide('reject')}>{t('review.reject')}</Button>
-      <Button size="sm" variant="ghost" disabled={item.status === 'pending' || busy} onClick={() => onDecide('reopen')}>{t('review.reopen')}</Button>
       {item.doc_id && item.page && <Button size="sm" variant="ghost" icon={<ExternalLinkIcon size={14} />} onClick={() => onOpenSource(item)}>{t('review.openSource')}</Button>}
     </div>
-    {item.kind !== 'designation_unbound' && (
+    <div className="review-center__decision">
+      {pending && (
+        <Input
+          value={reason}
+          onChange={event => setReason(event.target.value)}
+          placeholder={t('review.reasonPlaceholder')}
+          ariaLabel={t('review.reason')}
+        />
+      )}
+      {pending && labels && (labels.ocr_labels?.length ?? 0) > 0 && (
+        <label className="review-center__choice">{t('review.labelCandidates')}
+          <Select
+            value={choice}
+            onChange={setChoice}
+            showPlaceholder={false}
+            ariaLabel={t('review.labelCandidates')}
+            options={(labels.ocr_labels ?? []).map(label => ({ value: label, label }))}
+          />
+        </label>
+      )}
+      {pending && item.kind === 'smiles_correction' && (
+        <Input value={choice} onChange={event => setChoice(event.target.value)} ariaLabel={t('review.smilesValue')} placeholder={t('review.smilesValue')} />
+      )}
+      {pending && unbound && (unbound.candidates?.length ?? 0) > 0 && (
+        <label className="review-center__choice">{t('review.unboundPick')}
+          <Select
+            value={choice}
+            onChange={setChoice}
+            ariaLabel={t('review.unboundPick')}
+            placeholder={t('review.chooseCandidate')}
+            options={(unbound.candidates ?? []).map(candidate => ({ value: candidate.mol_id, label: candidate.name || candidate.mol_id }))}
+          />
+        </label>
+      )}
+      {decisionError && <InlineAlert tone="danger">{decisionError}</InlineAlert>}
+      {needsChoice && <p className="review-center__detail-meta">{t('review.chooseCandidate')}</p>}
+      <div className="review-center__decision-actions">
+        {pending && <Button variant="primary" disabled={deciding || needsChoice} onClick={() => void decide('confirm')}>{t('review.confirm')}</Button>}
+        {pending && <Button variant="danger" disabled={deciding} onClick={() => void decide('reject')}>{t('review.reject')}</Button>}
+        <Button variant="ghost" onClick={() => navigate('/agent', { state: { draft: conversationDraft(item, t) } })}>{t('review.inConversation')}</Button>
+      </div>
+    </div>
+    {item.kind !== 'designation_unbound' && item.kind !== 'table_cell_ocr' && (
       <ReviewEvidenceComparison item={item} cropUrl={cropUrl} libraryRoot={libraryRoot} onOpenPdf={(docId, page, bbox) => onOpenSource({ ...item, doc_id: docId, page, bbox })} />
     )}
-    {coref && Array.isArray(coref.ocr_labels) && coref.ocr_labels.length > 0 && <div><strong>{t('review.corefLabels')}</strong><div role="radiogroup" aria-label={t('review.corefLabels')}>{coref.ocr_labels.map(label => <label key={label} style={{ display: 'block' }}><input type="radio" name={'coref-' + item.id} checked={choice === label} onChange={() => setChoice(label)} /> {label}{label === coref.coref_primary ? ' · ' + t('review.corefSuggested') : ''}</label>)}</div></div>}
+    {tableCell && (
+      <div className="review-center__proposal">
+        <p><strong>{t('review.tableCell')}</strong> {tableCell.text || '—'}</p>
+        <p><strong>{t('review.tableCellPosition')}</strong> r{(tableCell.row ?? 0) + 1} · c{(tableCell.column ?? 0) + 1}</p>
+        <p><strong>{t('review.tableCellConfidence')}</strong> {tableCell.confidence != null ? `${Math.round(tableCell.confidence * 100)}%` : '—'}{tableCell.source ? ` · ${tableCell.source}` : ''}</p>
+      </div>
+    )}
+    {labels && Array.isArray(labels.ocr_labels) && labels.ocr_labels.length > 0 && <div><strong>{t('review.labelCandidates')}</strong><ul>{labels.ocr_labels.map(label => <li key={label}>{label}{label === labels.label_primary ? ' · ' + t('review.labelSuggested') : ''}</li>)}</ul></div>}
     {unbound && (
       <div>
         <strong>{t('review.unboundPick')}</strong>
-        <div role="radiogroup" aria-label={t('review.unboundPick')} style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 6 }}>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12, marginTop: 6 }}>
           {(unbound.candidates ?? []).map(candidate => (
             <ReviewCandidateCard
               key={candidate.mol_id}
               docId={item.doc_id ?? ''}
               libraryRoot={libraryRoot}
               candidate={candidate}
-              selected={choice === candidate.mol_id}
-              onChoose={setChoice}
               onOpenPdf={(page, bbox) => onOpenSource({ ...item, page, bbox })}
             />
           ))}

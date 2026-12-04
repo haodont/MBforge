@@ -36,6 +36,7 @@ class PageRenderer:
         check: CancelCheck,
         put_bounded: Callable[[Any, RenderedPage], bool],
         open_errors: tuple[type[Exception], ...],
+        skip_pure_text: bool = True,
     ) -> None:
         self.pdf_path = pdf_path
         self.page_count = page_count
@@ -46,6 +47,7 @@ class PageRenderer:
         self.check = check
         self.put_bounded = put_bounded
         self.open_errors = open_errors
+        self.skip_pure_text = skip_pure_text
         self.error: BaseException | None = None
         self.skipped_pure_text = 0
 
@@ -68,10 +70,13 @@ class PageRenderer:
 
                 native_text = page.get_text("text").strip()
                 if (
-                    len(native_text) > self.text_page_char_threshold
+                    self.skip_pure_text
+                    and len(native_text) > self.text_page_char_threshold
                     and not page.get_images()
                 ):
                     # Native prose with no images cannot hold a structure drawing.
+                    # Only a molecule-only pass may skip it: when the same scan
+                    # also produces the page's layout, its prose is the document.
                     self.skipped_pure_text += 1
                     continue
 
@@ -103,7 +108,7 @@ class PageRenderer:
         except self.open_errors as exc:
             logger.error("Failed to open PDF %s: %s", self.pdf_path, exc)
             self.error = exc
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - render worker records the error for the run
             logger.error("Page rendering failed for %s: %s", self.pdf_path, exc)
             self.error = exc
         finally:

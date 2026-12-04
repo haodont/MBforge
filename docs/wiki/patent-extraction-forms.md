@@ -10,7 +10,9 @@ wrong.
 
 Thirteen real MRGPRX2 patents (CN/US/WO/KR/JP/IL), 23–400 pages, extracted into
 an isolated library (`Extract` → SQL evidence) and analysed by the
-deterministic path (`patent_analysis.enabled=false`). Sources: the `03-patent`
+deterministic path (`analysis_status="disabled"`,
+`extraction_mode="deterministic"` — the backend makes no language-model
+(LLM, large language model) call). Sources: the `03-patent`
 set gathered from CNPatent, Espacenet and SciFinder exports. Nothing here is a
 synthetic sample: every example string below was read from `source_evidence`
 or from a published artifact.
@@ -73,22 +75,26 @@ section prepares — a bare number never borrows another section's compound.
 | OCR-dropped label across sibling pairs | `\| 5 \| ++++ \| \| ++++ \|` (CN121270515A p20; image prints `6`) | refused (a blank Markdown cell does not prove a span or an owner) |
 | Qualitative bins | `++++`, `+++`, `++`, `+` (CN), `A/B/C` bins (KR/WO) | handled (ordinal rank + scheme) |
 | OCR plus-sign substitution | `十` where the table means `+` (CN121270515A) | handled (normalized to `+`) |
-| Bin legend outside the table | `注：“+”：IC50>1μM`, `“++”100nM<IC₅0<1μM`, `“++++"1nM<IC50<20nM` (CN121270515A) | rule extraction collects document legends; LLM packets cite bounded nearby context as candidate scope, never a document-wide default |
-| Bin scale with letter labels | `A: IC50 < 500 nM, B: 500 nM ≤ IC50 < 1 uM, C: 1 uM ≤ IC50 < 3 uM` (WO2025163462A1, KR20250121245A) | refused by design (scale definition, not a measurement) |
-| Log-scale single value | `E020 \| 6.9` under `MrgprX2 Antagonist pIC50` (US20260027089A1) | rules refuse the damaged table; v4.2 LLM recovers only the quoted E020 cell in the selected p63 chunk (one reading, not whole-page recall) |
+| Bin legend outside the table | `注：“+”：IC50>1μM`, `“++”100nM<IC₅0<1μM`, `“++++"1nM<IC50<20nM` (CN121270515A) | rules collect document legends as the bin scheme (never a measurement); a description must be ≤ `grade_max_description_chars` (40) and its bound within `grade_bound_window` (24) of the endpoint |
+| Bin scale with letter labels | `A: IC50 < 500 nM, B: 500 nM ≤ IC50 < 1 uM, C: 1 uM ≤ IC50 < 3 uM` (WO2025163462A1, KR20250121245A) | refused by design (scale definition, not a measurement); `A`/`B`/`C` cells without an explicit legend stay `letter_unresolved` |
+| Log-scale single value | `E020 \| 6.9` under `MrgprX2 Antagonist pIC50` (US20260027089A1) | refused by design — fail-closed table; the E020 cell is left for review, not recovered in-pipeline |
 | Prose value with a named compound | `Compound 21 showed an IC50 of < 0.1 μM.` | handled |
 | Prose value without a compound | `本实验测得 IC50 小于 100 nM。` | refused by design (`activity_reference_missing`) |
 | Percent inhibition / fold / range values | `%`, `fold`, `< 0.1 μM` forms | handled by value normalization |
-| Structure column OCR noise | `\| N. HN S \| 6.4 \|`, `\| H3C \| 6.6 \|` (US20260027089A1, WO2025223036A1) | refused by design; v4.2 also refuses the selected US p60 chunk rather than attach 6.4 to a separately printed E003 |
-| Printed positive control | `阳参化合物 \| 0.2` under `MRGPRX2 拮抗剂活性IC50(nM)` (CN120943813A p95) | all five table readings retained; explicit IC50 wins over generic activity wording; control stays unresolved, pending and unlinked |
-| Unparsed metric tokens | `ICs0`, `IC₅0` (subscript OCR), `ρIC50` (JP), `Λ:` for `A:` | open (`activity_value_unparsed`; 45 occurrences in JP2023544789A) |
+| Structure column OCR noise | `\| N. HN S \| 6.4 \|`, `\| H3C \| 6.6 \|` (US20260027089A1, WO2025223036A1) | refused by design — the value is not attached to a separately printed designation |
+| Printed positive control | `阳参化合物 \| 0.2` under `MRGPRX2 拮抗剂活性IC50(nM)` (CN120943813A p95) | all five table readings retained; explicit IC50 wins over generic activity wording; control stays unresolved, pending and unlinked. `阳参化合物` is now one entry in the configurable `positive_control_labels` vocabulary (zh/en), not a literal in the parser |
+| Metric glyph damage | `ICs0`, `IC₅0` (subscript OCR) | largely handled: NFKC (Unicode Normalization Form KC) plus trailing `o/O→0` and `s0/so→50` (`activity/normalization.py:83-99`); measured on US20250289792A1 whose six headers read `pEC5o` |
+| Unparsed metric tokens | `ρIC50` (JP), `Λ:` for `A:` | open (`activity_value_unparsed`; 45 occurrences in JP2023544789A) |
 
-Fail-closed contract: a table is published only when **every** non-empty value
-cell becomes a record attributed to a compound designation. Otherwise the whole
-table is reported as `complex_activity_table` and no deterministic measurement
-is written. Opt-in LLM table gaps may instead propose individually grounded
-cells for review; pipe-table drafts must preserve the full row, exact printed
-label/value cells and zero-based value column. This is not a completeness claim.
+Fail-closed contract (current, `tables.py:730-748`): a table is published only
+when every **declared** activity cell — one that names a compound and prints a
+single value — becomes a record. Concretely `expected > 0`,
+`expected == len(records)` and `unreadable == 0`; otherwise the whole table is
+reported as `complex_activity_table`. A cell with no designation, or two values
+merged into one, is not `expected`: it is reported with
+`activity_cells_unattributed` and the readable rows are still published. This
+is not a completeness claim. Review of refused cells is an explicit out-of-band
+capability, not an in-pipeline model step.
 
 ## 4. Assay sections and attribution
 
@@ -110,7 +116,7 @@ measurements with no assay section of a recognized form.
 |---|---|---|
 | Markdown pipe table from layout | `\| 化合物编号 \| IC50(nM) \| …` | handled |
 | HTML-rendered table | `<table>…</table>` normalized to markdown | handled |
-| Missing label with a printed value | `\| 5 \| ++++ \| \| ++++ \|` (CN121270515A p20) | refused by design (unattributable cell blocks the table; inspect the image) |
+| Missing label with a printed value | `\| 5 \| ++++ \| \| ++++ \|` (CN121270515A p20) | the unattributable cell is reported (`activity_cells_unattributed`) and the readable rows publish; a blank cell is not treated as an inherited span. A **transposed** table is the exception: its column header may designate the values below (`tables.py:665-678`) |
 | Synthesis table | `The following compounds were synthesized using a similar method…`, `LCMS Method` (US20260027089A1) | refused by design (not an activity table) |
 | Characterization / NMR table | `\| No \| 7至 \| 号B2 \| 0日 \|`, `H NMR (400 MHz CDCl) δ …` (KR20250121245A, JP) | refused by design |
 | Materials table | `\| 试剂和耗材 \| 来源 \| 批号 \|` (CN121270515A) | refused by design |
@@ -122,7 +128,7 @@ measurements with no assay section of a recognized form.
 | Machine-translated English | KR20250121245A and WO2025163462A1 contain no Hangul/Kana and no `Example`-style headings — they are translated texts | open (heading vocabulary cannot match a translation that dropped the label) |
 | Paragraph markers everywhere | `[0267]`, `[0095]` | handled |
 | Scanned or structure-heavy pages | US20260027089A1 pages whose text is entirely structure fragments | refused by design (no fact invented) |
-| Subscript / glyph damage | `IC₅0`, `ICs0`, `ρIC50`, `Λ:` | open |
+| Subscript / glyph damage | `IC₅0`, `ICs0`, `ρIC50`, `Λ:` | `IC₅0` / `ICs0` handled via NFKC + trailing-zero repair; `ρIC50` / `Λ:` open |
 
 ## 7. Problems ledger (issue code → form → state)
 
@@ -131,25 +137,31 @@ measurements with no assay section of a recognized form.
 | (none, fabricated facts) | scale-legend lines read as measurements — 15 invented values across CN/KR/WO | fixed: definitions are skipped, bins are not values |
 | `activity_reference_missing` | prose value that names no compound | correct report |
 | `activity_value_unparsed` | OCR/glyph variants, unparseable prose | to reduce (JP: 45) |
-| `complex_activity_table` | split header, merged cells, structure-noise rows | deliberate refusal → LLM/hybrid input |
+| `complex_activity_table` | split header, merged cells, structure-noise rows | deliberate refusal → out-of-band review |
 | `compound_reference_unresolved` | cross-patent compound, unresolvable label | correct report |
 | `compound_entry_ambiguous` | several compounds claim one example label | correct report (split headings deduped) |
 | `assay_method_unresolved` | no assay section of a recognized form | reduced (CN125: 12→0); CN120329282A: 24 open |
-| `molecule_label_unresolved` | no recognized structure carries the designation, or the candidate carries no label at all | reported per entry (info) and handed to the model as a gap |
-| `molecule_candidate_ambiguous` | several candidates claim one designation | reported; the model decides from the excerpt |
+| `molecule_label_unresolved` | no recognized structure carries the designation, or the candidate carries no label at all | reported per entry (info); review is a separate capability |
+| `molecule_candidate_ambiguous` | several candidates claim one designation | reported; no candidate is chosen in-pipeline |
 | ~~`dangling_fact_reference`~~ | a printed designation no section declares | **removed**: the rules now declare the printed designation themselves (`association._declare_entry`, review pending), so no reading is left ownerless |
 
 ## 8. Design rules these forms forced
 
-1. **Fail closed per table** — publish only a fully attributed table; otherwise report.
+1. **Fail closed per declared cell** — publish a table only when every cell that names a compound and prints one value became a record; otherwise report. Unattributable cells are reported without withholding readable rows.
 2. **Never invent a number** — a bin's stated range is a definition (legend), never a value; unknown stays unknown.
 3. **Report, do not guess** — unresolvable references and ambiguous owners become issues, not links.
 4. **Declaration beats inference** — a compound the section prints wins over the section's own identity.
 5. **Document-local identity** — `实施例N` means the compound that section prepares; no global alias, separate key space (`@example:N`).
-6. **Forms must be named** — a rule is added only with a corpus example and a test that pins the rejected neighbour (prose that looks like a heading, protocol sentence, mass reading).
-7. **The header states the key space** — a label column headed `实施例编号` prints example numbers, so its bare cells are `@example:N`, never compound `N`.
+6. **Forms must be named** — see the three-part admission gate in `AGENTS.md`: a rule needs a real printed string, a rejected neighbour, and a cross-document check.
+7. **The header states the key space** — a label column headed `实施例编号` prints example numbers, so its bare cells are `@example:N`, never compound `N`. An `E\d+` code is a compound/e-series token; only explicit `Example E02` enters `@example:`.
 8. **A printed designation declares itself** — a row or sentence that prints a designation declares it for the document (review pending) even when no section does; the rules never leave a reading without an owner.
-9. **Blank is not a span** — a missing label in Markdown may be OCR loss. Never inherit a neighbouring designation without explicit source span evidence; CN121270515A p20 prints `6`, not a second reading for `5`.
+9. **Blank is not a span** — a missing label in Markdown may be OCR loss. Never inherit a neighbouring designation without explicit source span evidence; CN121270515A p20 prints `6`, not a second reading for `5`. (A transposed table's column header is explicit evidence, and may designate the values below it.)
+
+All corpus-derived vocabularies and thresholds now live in
+`AppConfig.patent_rules` (`foundation/config.py`): positive-control labels,
+digit-free assay targets, heading/row-label/legend length limits, mass tolerance,
+reprint scale and additional designation patterns. Built-in grammar stays the
+default; configuration extends it.
 
 ## 9. Where each form is handled
 
@@ -161,22 +173,25 @@ measurements with no assay section of a recognized form.
 
 ## 10. Open forms, by expected yield
 
-Measured after this round (`uv run python .tmp/e2e/activity_recall.py`, zero tokens,
-all 13 documents): 31 activity tables, **6 parsed** (3 before), **52 measurements**
-(36), **47 with a declared owner** (30), **16 with a resolved molecule**.
+Historical harness snapshot (`uv run python .tmp/e2e/activity_recall.py`, zero
+tokens, all 13 documents): 31 activity tables, **6 parsed** (3 before), **52
+measurements** (36), **47 with a declared owner** (30), **16 with a resolved
+molecule**. These are dated observations, not a current rerun — the stage has
+since gained structure recovery, printed-mass promotion and name binding.
 
 1. **15 activity tables whose header names only assays, or whose metric sits in a
    rotated cell below the separator** (US20210128561A1, US20250206734A1 ×2,
    US20260027089A1 ×12). The metric lives in a caption or a later row and the
-   designations sit on other evidence rows; the model is the tool for these — its
-   `table` gaps already carry the chunks — and stitching evidence rows by hand
-   would guess.
-2. **The structure behind a declared designation** (247 of 310 corpus entries still
-   carry no `entity_id`): the rules declare the print, the model binds the structure
-   (`list_molecules(label=…)` plus a link). The candidate's own label usually differs
-   from the print (`77A` vs `化合物77`), which no rule can bridge.
-3. **Glyph damage**: JP2023544789A's unparsed values (`ρIC50`, full-width digits) and
-   `ICs0` / `IC₅0`-style headers.
+   designations sit on other evidence rows; stitching them by hand would guess,
+   so the tables are refused and reported for review.
+2. **The structure behind a declared designation** (247 of 310 corpus entries in
+   that snapshot still carried no `entity_id`): the rules declare the print; a
+   candidate's own label usually differs from the print (`77A` vs `化合物77`),
+   which no rule bridges. Structure recovery now re-renders a mismatched drawing
+   and promotes an unlabelled drawing only when its printed mass agrees.
+3. **Glyph damage**: JP2023544789A's unparsed values (`ρIC50`, full-width digits)
+   remain open; `ICs0` / `IC₅0`-style headers are handled by NFKC + trailing-zero
+   repair.
 4. Machine-translated documents: heading labels were dropped in translation.
 5. Plural/list references (`Examples 4, 25, 28 and 30`) could split into one
    measurement per listed compound.
@@ -188,20 +203,25 @@ all 13 documents): 31 activity tables, **6 parsed** (3 before), **52 measurement
 ## 11. Name, spectra and synthesis-route forms (measured over all 13 documents)
 
 Added by the deterministic extraction pass. These three families are **rule/code
-only, zero token**: the LLM never writes a name, a spectrum or a route, it may only
-associate an already-extracted item with an already-identified structure and
-correct a structure behind a review item.
+only**: the backend makes no language-model call. A name, a spectrum or a route
+is emitted verbatim from the evidence row it cites and is never invented; an
+item whose text is not a substring of its own cited evidence is a fabrication
+and is counted separately (see the fidelity invariant below).
 
-That association may also **declare** a designation the rules could not bind: the
-entry is minted from the printed label (`review_status="pending"`), the reading that
-cites it carries the structure in `measurement.mol_id`, and the second association
-pass binds them — so an activity whose designation no section printed still reaches
-`molecules.activity` instead of stopping at the artifact.
+A designation the rules could not bind is still **declared** from its printed
+label (`association._declare_entry`, `review_status="pending"`); an entry is
+resolved to a structure by the ordinary association pass, and a reading may
+carry its structure directly in `measurement.mol_id`. A printed mass can also
+recover a mismatched drawing or promote an unlabelled one, but only when the
+new structure agrees with the printed mass within `mass_tolerance_da` (0.6 Da,
+dalton). Name→structure binding requires the parsed chemical name's canonical
+SMILES to equal an already-stored molecule exactly. All of this is rule-based,
+single-pass, and reports rather than guesses.
 
-The same link attributes the passage it cites: a spectrum, a printed name or a
-preparation route that names no designation in its own text takes the label when
-exactly one such passage sits on the cited evidence row and exactly one link claims
-that row. A row carrying two spectra, or two links over one row, stays unattributed.
+Attribution of a spectrum, printed name or preparation route that names no
+designation in its own text follows the single citing evidence row: when
+exactly one such passage sits on that row, it takes the row's designation. A
+row carrying two such passages stays unattributed.
 
 | form | one real string | rule location | status |
 | --- | --- | --- | --- |

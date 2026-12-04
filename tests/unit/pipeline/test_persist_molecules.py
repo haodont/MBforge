@@ -57,7 +57,7 @@ def test_direct_molecule_persistence_cannot_bypass_the_role_gate(
 
 def test_persist_stores_source_evidence_link(database, tmp_path) -> None:
     """A persisted molecule row keeps its canonical source_evidence id."""
-    candidate = _candidate("CCO")
+    candidate = _candidate("CCOc1ccc(C)cc1")
     candidate.detections[0] = DetectionSource(
         source="image",
         page=1,
@@ -70,7 +70,7 @@ def test_persist_stores_source_evidence_link(database, tmp_path) -> None:
     with database.connection() as conn:
         row = conn.execute(
             "SELECT evidence_id, context_text FROM molecule_detections "
-            "WHERE mol_id = 'CCO'"
+            "WHERE mol_id = 'CCOc1ccc(C)cc1'"
         ).fetchone()
     assert row is not None
     assert row["evidence_id"] == "ev-1"
@@ -88,7 +88,7 @@ def test_complete_structures_reach_the_library_without_an_activity(
     resolvable activity owner) could create rows, which is why documents without
     bound readings had none at all.
     """
-    plain = _candidate("CCO")
+    plain = _candidate("CCOc1ccc(C)cc1")
     plain.properties["structure_role"] = "complete"
     markush = _candidate("*c1ccc(*)cc1")
     markush.properties["structure_role"] = "scaffold"
@@ -98,4 +98,4 @@ def test_complete_structures_reach_the_library_without_an_activity(
     assert _molecule_count(database) == 1
     with database.connection() as conn:
         row = conn.execute("SELECT mol_id FROM molecules").fetchone()
-    assert row["mol_id"] == "CCO"
+    assert row["mol_id"] == "CCOc1ccc(C)cc1"

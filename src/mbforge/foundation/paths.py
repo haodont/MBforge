@@ -30,9 +30,8 @@ GLOBAL_APP_DIR = (
 )
 GLOBAL_SETTINGS_PATH = GLOBAL_APP_DIR / "settings.json"
 
-#: Repository / source root (``src``'s parent), for the Node agent build under
-#: ``agent/``. Meaningful in a source checkout only: an installed wheel lives in
-#: site-packages, where ``agent/`` does not exist.
+#: Repository / source root (``src``'s parent), for the Python agent's
+#: ``docs/skills`` and repository tools. Meaningful in a source checkout only.
 SOURCE_ROOT = _SOURCE_ROOT
 
 # 后端端口 — __main__ 启动参数 fallback
@@ -53,12 +52,12 @@ def get_model_cache_dir() -> str:
         cfg = load_global_config()
         if cfg.model_cache_dir:
             raw = cfg.model_cache_dir
-            if raw.startswith("~/") or raw.startswith("~\\"):
+            if raw.startswith(("~/", "~\\")):
                 return str(Path.home() / raw[2:])
             if raw == "~":
                 return str(Path.home())
             return str(Path(raw).expanduser().resolve())
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - settings read failure falls back to the default cache dir
         logger.debug("Failed to read model_cache_dir from settings: %s", exc)
     return str(GLOBAL_APP_DIR / "models")
 

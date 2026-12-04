@@ -22,6 +22,7 @@ from mbforge.domain.types import ExtractionResult
 from mbforge.foundation.logger import get_logger
 from mbforge.service.pipeline.cancellation import CancelCheck, TaskCancelledError
 from mbforge.service.pipeline.detection.extraction.records import DetectedPage
+from mbforge.service.pipeline.layout.regions import normalized_box_to_pdf
 
 if TYPE_CHECKING:
     TaskHandle = Any
@@ -92,22 +93,38 @@ def ocr_label_image(image: Image.Image) -> tuple[list[str], str, list[Any]]:
     position in the OCR image's own pixel frame. Positions are what let the page
     decide which drawing owns a number; the reader's order alone cannot.
     """
-    from mbforge.service.pipeline.detection.recognition import select_primary_coref
+    from mbforge.service.pipeline.detection.recognition import select_primary_label
     from mbforge.service.ports import get_runtime
 
     try:
         reads = get_runtime().ocr_label_reader.get_label_reader().read(image)
         labels = [text for text, _, _, _ in reads]
-        primary = select_primary_coref(
+        primary = select_primary_label(
             [(text, bbox, iso) for text, _, bbox, iso in reads]
         )
         detailed = [(text, confidence, bbox) for text, confidence, bbox, _ in reads]
         return labels, primary, detailed
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - crop-label OCR is enrichment; failure yields empty labels
         logger.debug("crop-label OCR failed on a label image: %s", exc)
         return [], "", []
     finally:
         image.close()
+
+
+def primary_first_values(slot: list[Any]) -> tuple[list[str], str]:
+    """Return ``(labels, primary)`` with the primary read moved to the front.
+
+    A slot is filled asynchronously, so its own order is the engine's, not the
+    document's; moving the primary read first makes the stored ``ocr_labels``
+    order independent of it.
+    """
+    if not slot:
+        return [], ""
+    labels = list(slot[0]) if isinstance(slot[0], list) else []
+    primary = slot[1] if len(slot) >= 2 and isinstance(slot[1], str) else ""
+    if primary:
+        labels = [primary, *(label for label in labels if label != primary)]
+    return labels, primary
 
 
 def fill_ocr_slot(slot: list[Any], handle: TaskHandle) -> None:
@@ -119,7 +136,7 @@ def fill_ocr_slot(slot: list[Any], handle: TaskHandle) -> None:
     """
     try:
         payload = handle.result()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - OCR future failure is logged and skipped
         logger.debug("crop-label OCR future failed: %s", exc)
         return
     if not isinstance(payload, (tuple, list)) or len(payload) < 2:
@@ -253,7 +270,17 @@ class MolParserBatcher:
         crop: MoleculeCrop,
         recognition: Any,
     ) -> ExtractionResult:
-        ocr_labels, ocr_primary = self._ocr_values(crop.ocr_slot)
+        """Build one result. Naming is deliberately **not** done here.
+
+        The crop's label OCR runs on its own pool, so at this point
+        ``crop.ocr_slot`` may still be empty — naming from it made the same
+        drawing's ``name`` depend on whether the OCR task happened to finish
+        before the MolParser batch flushed (measured: 3 of 806 molecules named
+        on one run and unnamed on the next, with identical crops and detection
+        geometry). Every label therefore lands in :meth:`enrich_ocr_labels`,
+        which runs after all OCR futures are joined and decides the whole page
+        at once.
+        """
         raw_smiles = getattr(recognition, "smiles", "")
         smiles = raw_smiles.strip() if isinstance(raw_smiles, str) else ""
 
@@ -268,12 +295,15 @@ class MolParserBatcher:
             groups = recognition_properties.get("groups")
             if isinstance(groups, str):
                 properties["groups"] = groups
+        rec_conf = (
+            recognition_properties.get("rec_conf")
+            if isinstance(recognition_properties, dict)
+            else None
+        )
+        if isinstance(rec_conf, (int, float)):
+            properties["rec_conf"] = float(rec_conf)
         if crop.nearby_text:
             properties["role_context"] = crop.nearby_text
-        if ocr_labels:
-            properties["ocr_labels"] = ocr_labels
-        if ocr_primary:
-            properties["ocr_labels_primary"] = ocr_primary
 
         archive_path = self.write_dir / crop.crop_path.name
         try:
@@ -297,20 +327,10 @@ class MolParserBatcher:
             moldet_conf=crop.score,
             bbox_pdf=crop.bbox_pdf,
             page_idx=crop.page_idx,
-            name=ocr_labels[0] if ocr_labels else "",
+            name="",
             mol_img_path=str(crop.crop_path),
             properties=properties,
         )
-
-    @staticmethod
-    def _ocr_values(slot: list[Any]) -> tuple[list[str], str]:
-        if not slot:
-            return [], ""
-        labels = list(slot[0]) if isinstance(slot[0], list) else []
-        primary = slot[1] if len(slot) >= 2 and isinstance(slot[1], str) else ""
-        if primary:
-            labels = [primary, *(label for label in labels if label != primary)]
-        return labels, primary
 
     @staticmethod
     def _release(batch: list[MoleculeCrop]) -> None:
@@ -335,7 +355,9 @@ class CropProcessor:
         molparser: Any,
         ocr_reader: Callable[[Image.Image], tuple[list[str], str]],
         ocr_slot_filler: Callable[[list[Any], TaskHandle], None],
+        render_dpi: float,
     ) -> None:
+        self.render_dpi = render_dpi
         self.crop_q = crop_q
         self.crop_dir = crop_dir
         self.doc_id = doc_id
@@ -367,7 +389,7 @@ class CropProcessor:
                 self._process_page(page)
         except TaskCancelledError as exc:
             self.error = exc
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - worker records the error for the run instead of dying
             logger.error("Molecule preprocess worker failed: %s", exc)
             self.error = exc
         finally:
@@ -382,7 +404,7 @@ class CropProcessor:
                         self.batcher.flush()
                 except TaskCancelledError as exc:
                     self.error = exc
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - final flush failure is recorded for the run
                     logger.error("Final MolParser flush failed: %s", exc)
                     self.error = exc
             if self.error is not None:
@@ -437,7 +459,9 @@ class CropProcessor:
                 # dropping every label on the page. A page that *does* report
                 # positions is decided by geometry below.
                 for result, slot, _crop in bindings:
-                    labels, primary = slot_values(slot)
+                    # The primary read leads, so the stored
+                    # ``ocr_labels`` order does not depend on the engine's order.
+                    labels, primary = primary_first_values(slot)
                     if labels:
                         result.name = primary or labels[0]
                         result.properties["ocr_labels"] = labels
@@ -508,20 +532,19 @@ class CropProcessor:
         """
         image = page.page.image
         page_idx = page.page.page_index
-        page_h_pts = page.page.height_pt
         scale_x = page.page.scale_x
         scale_y = page.page.scale_y
-        px1 = int(round(detection.bbox[0] * image.width))
-        py1 = int(round(detection.bbox[1] * image.height))
-        px2 = int(round(detection.bbox[2] * image.width))
-        py2 = int(round(detection.bbox[3] * image.height))
+        px1 = round(detection.bbox[0] * image.width)
+        py1 = round(detection.bbox[1] * image.height)
+        px2 = round(detection.bbox[2] * image.width)
+        py2 = round(detection.bbox[3] * image.height)
         if px2 <= px1 or py2 <= py1:
             return None
 
         box_w = px2 - px1
         box_h = py2 - py1
-        pad_x = int(round(box_w * _OCR_WINDOW_EXPAND_FRACTION))
-        pad_y = int(round(box_h * _OCR_WINDOW_EXPAND_FRACTION))
+        pad_x = round(box_w * _OCR_WINDOW_EXPAND_FRACTION)
+        pad_y = round(box_h * _OCR_WINDOW_EXPAND_FRACTION)
         wide_crop = image.crop(
             (
                 px1,
@@ -542,16 +565,18 @@ class CropProcessor:
 
                 split = split_molecule_crop(raw_crop)
                 crop, main_mask = split.main, split.main_mask
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - crop split failure falls back to the raw crop
             logger.debug("split_molecule_crop failed: %s, using raw crop", exc)
             crop, main_mask = raw_crop, None
 
         ocr_slot = self._submit_label_ocr(wide_crop, main_mask)
-        bbox_pdf = (
-            round(px1 * scale_x, 2),
-            round(page_h_pts - py2 * scale_y, 2),
-            round(px2 * scale_x, 2),
-            round(page_h_pts - py1 * scale_y, 2),
+        # The crop must be cut on integer pixels, but the recorded box must not
+        # be: it is the evidence identity, and the layout pass masks this same
+        # detection through the same conversion.
+        bbox_pdf = normalized_box_to_pdf(
+            detection.bbox,
+            page_size_px=(float(image.width), float(image.height)),
+            dpi=self.render_dpi,
         )
         nearby_text = self.nearby_block_text(
             page.page.blocks,

@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import * as pdfjsLib from 'pdfjs-dist'
 import { createPdfDocumentCache } from './pdfDocumentCache'
+import { observeResize } from '@/utils/resize'
 
 function isTextItem(v: unknown): v is { str: string; transform: number[]; width: number; height: number } {
   return typeof v === 'object' && v !== null && 'str' in v && typeof v.str === 'string'
@@ -34,10 +35,8 @@ interface Props {
   scale?: number
   /** Single-page viewer viewport used as the 100% display baseline. */
   fitContainerRef?: React.RefObject<HTMLElement | null>
-  generateImage?: boolean
   showTextLayer?: boolean
   onPageRendered?: (info: PageInfo) => void
-  onImageReady?: (pageNumber: number, dataUrl: string) => void
   onTextContent?: (pageNumber: number, items: { str: string; x: number; y: number; width: number; height: number }[]) => void
   onTextLayerClick?: (pageNumber: number) => void
   onPageCount?: (count: number) => void
@@ -50,10 +49,8 @@ const PdfCanvas = memo(function PdfCanvas({
   pageNumber,
   scale = 1,
   fitContainerRef,
-  generateImage = false,
   showTextLayer = true,
   onPageRendered,
-  onImageReady,
   onTextContent,
   onTextLayerClick,
   onPageCount,
@@ -73,17 +70,13 @@ const PdfCanvas = memo(function PdfCanvas({
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null)
 
   const onPageRenderedRef = useRef(onPageRendered)
-  const onImageReadyRef = useRef(onImageReady)
   const onTextContentRef = useRef(onTextContent)
   const onPageCountRef = useRef(onPageCount)
-  const generateImageRef = useRef(generateImage)
 
   useEffect(() => {
     onPageRenderedRef.current = onPageRendered
-    onImageReadyRef.current = onImageReady
     onTextContentRef.current = onTextContent
     onPageCountRef.current = onPageCount
-    generateImageRef.current = generateImage
   })
 
   const measureRenderedSize = useCallback(() => {
@@ -121,14 +114,13 @@ const PdfCanvas = memo(function PdfCanvas({
     measureRenderedSize()
   }, [fitContainerRef, measureRenderedSize, scale])
 
-  // 只观察左侧窗口。fitToWindow 会修改 canvas 尺寸，不能再观察 canvas，
-  // 否则 ResizeObserver 会被自己的回调反复触发。
+  // 只观察左侧窗口。fitToWindow 会修改 canvas 与文字层尺寸，不能在
+  // ResizeObserver 的回调里同步执行，否则浏览器会报告
+  // "ResizeObserver loop completed with undelivered notifications"。
   useEffect(() => {
     const target = fitContainerRef?.current
-    if (!target || typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(fitToWindow)
-    observer.observe(target)
-    return () => observer.disconnect()
+    if (!target) return
+    return observeResize(target, fitToWindow)
   }, [fitContainerRef, fitToWindow])
 
   useEffect(() => {
@@ -247,29 +239,13 @@ const PdfCanvas = memo(function PdfCanvas({
         measureRenderedSize()
       })
 
-      if (generateImage) {
-        // PNG encoding is expensive. Keep it off the render's synchronous path
-        // so clicks, scrolling, and React updates are not blocked by a full-page
-        // bitmap conversion.
-        canvas.toBlob(blob => {
-          if (!blob) return
-          const reader = new FileReader()
-          reader.onload = () => {
-            if (typeof reader.result === 'string') {
-              onImageReadyRef.current?.(pageNumber, reader.result)
-            }
-          }
-          reader.readAsDataURL(blob)
-        }, 'image/png')
-      }
-
       if (textLayerEl) {
         void renderTextLayerImpl(page, renderScale)
       }
     } catch (e) {
       console.error('PDF render error:', e)
     }
-  }, [fitContainerRef, fitToWindow, generateImage, measureRenderedSize, pageNumber, scale, renderTextLayerImpl])
+  }, [fitContainerRef, fitToWindow, measureRenderedSize, pageNumber, scale, renderTextLayerImpl])
 
   useEffect(() => {
     if (!loading && !error) void renderPage()

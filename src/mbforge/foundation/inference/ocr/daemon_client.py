@@ -48,7 +48,7 @@ def _daemon_config() -> tuple[str, int, int]:
         port = int(getattr(moldet, "ocr_daemon_port", DEFAULT_PORT) or DEFAULT_PORT)
         device = int(getattr(moldet, "ocr_daemon_device", 0) or 0)
         return host, port, device
-    except Exception:
+    except Exception:  # noqa: BLE001 - config probe falls back to defaults
         return DEFAULT_HOST, DEFAULT_PORT, 0
 
 
@@ -60,7 +60,7 @@ def _daemon_is_healthy(client: httpx.Client, host: str, port: int) -> bool:
     try:
         resp = client.get(_base_url(host, port) + "/health", timeout=1.0)
         return resp.status_code == 200 and resp.json().get("status") == "ready"
-    except Exception:
+    except Exception:  # noqa: BLE001 - health probe answers False on any transport error
         return False
 
 
@@ -91,7 +91,7 @@ def _spawn_daemon(
         # Keep the handle open for the subprocess lifetime (Popen requires it).
         stdout_handle = open(log_path, "a", encoding="utf-8")  # noqa: SIM115
         stderr_handle = subprocess.STDOUT
-    except Exception:
+    except Exception:  # noqa: BLE001 - log file open failure falls back to DEVNULL
         stdout_handle = subprocess.DEVNULL
         stderr_handle = subprocess.DEVNULL
 
@@ -195,7 +195,7 @@ def health() -> dict[str, str]:
     if _client_singleton is None:
         return {"status": "down", "engine": "n/a", "error": "not spawned"}
     try:
-        host, port, _ = _daemon_config()
+        _host, _port, _ = _daemon_config()
         if _client_singleton.is_available:
             resp = _client_singleton._http.get(
                 _client_singleton.base_url + "/health", timeout=1.0
@@ -207,7 +207,7 @@ def health() -> dict[str, str]:
                 "error": "",
             }
         return {"status": "down", "engine": "n/a", "error": "daemon unhealthy"}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - status probe reports down instead of raising
         return {"status": "down", "engine": "n/a", "error": str(exc)}
 
 

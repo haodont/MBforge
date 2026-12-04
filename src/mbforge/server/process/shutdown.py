@@ -3,9 +3,9 @@
 Ensures that when the application exits:
 1. Prewarm tasks are cancelled (if any)
 2. Queue workers are stopped and their rows released
-3. Managed task pools (pipeline / sync / ocr) are drained with a timeout
-4. Backend models are unloaded
-5. Process registry is unregistered
+3. The managed OCR task pool is drained with a timeout
+4. Cached SQLite connections on this thread are closed
+5. Backend models are unloaded
 6. Loop exception handler is restored
 
 This replaces the ad-hoc shutdown in ``app.py`` lifespan and guarantees that
@@ -33,7 +33,7 @@ def _unload_backends() -> None:
             mod.unload()
 
 
-async def orchestrate_shutdown(*, timeout: float = 30.0) -> None:
+async def orchestrate_shutdown(*, timeout: float = 30.0) -> None:  # noqa: ASYNC109 - deadline feeds the thread-pool drain, not an async wait
     """Execute the ordered shutdown sequence.
 
     Call this from the app lifespan ``finally`` block instead of calling
@@ -72,19 +72,21 @@ async def orchestrate_shutdown(*, timeout: float = 30.0) -> None:
             timeout,
         )
 
-    # Step 4: unload backend models
+    # Step 4: close this thread's cached SQLite connections. Worker threads
+    # release theirs when the pool drains and the thread exits.
+    from mbforge.db.sqlite.database import DatabaseManager
+
+    DatabaseManager.close_all()
+
+    # Step 5: stop inference batch workers and unload backend models
+    try:
+        from mbforge.service.ports import get_runtime
+
+        inference = getattr(get_runtime(), "inference", None)
+        if inference is not None and hasattr(inference, "shutdown"):
+            inference.shutdown()
+    except Exception:  # noqa: BLE001 - shutdown is best-effort
+        pass
     _unload_backends()
-
-    # Step 5: unregister from process registry
-    from mbforge.foundation.config import load_global_config
-    from mbforge.server.process.identity import ProcessRegistry
-
-    cfg = load_global_config()
-    if cfg.library_root:
-        try:
-            reg = ProcessRegistry.get(cfg.library_root)
-            reg.unregister()
-        except Exception:
-            pass  # Best-effort; don't fail shutdown
 
     # Step 6: restore loop exception handler — done by caller in app.py

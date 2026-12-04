@@ -10,7 +10,7 @@ it('selects a cross-page evidence target without trapping manual navigation and 
     const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | null>(null)
     usePdfDeepLink({ initialPage: 2, initialEvidenceId: 'page-2-evidence', navigationRequestId: requestId,
       currentPage, setCurrentPage, pageInfo: null, scrollToDetection: ignore, setSelectedEvidenceId,
-      setSelectedOcrIndex: ignore, setEditingDetectionIndex: ignore })
+      setSelectedOcrIndex: ignore })
     return { currentPage, setCurrentPage, selectedEvidenceId }
   }, { initialProps: { requestId: 1 } })
   expect(result.current.currentPage).toBe(2)

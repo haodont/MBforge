@@ -14,6 +14,7 @@ from mbforge.contracts.measurement import MeasurementDatasetStats
 from mbforge.contracts.patent import AnalysisStatus, ExtractionMode
 from mbforge.foundation.errors import NotFoundError
 from mbforge.service.capabilities.registry import (
+    DOC_ID_DESCRIPTION,
     Capability,
     CapabilityContext,
     CapabilityResult,
@@ -25,7 +26,6 @@ from mbforge.service.use_cases.documents.activity_queries import (
     dataset_stats,
     list_activity_records,
 )
-from mbforge.service.use_cases.documents.document_refs import short_doc_id
 from mbforge.service.use_cases.documents.patent_facts import load_patent_facts
 
 if TYPE_CHECKING:
@@ -86,8 +86,6 @@ class GetPatentResultOutput(BaseModel):
     """
 
     doc_id: str
-    short_id: str
-    run_id: str
     revision: int
     projection_status: Literal["current", "pending", "legacy"] | None = None
     collection: PatentCollection
@@ -100,7 +98,14 @@ class GetPatentResultOutput(BaseModel):
 
 
 class QueryActivitiesInput(BaseModel):
-    doc_id: str = doc_id_field()
+    doc_id: str = Field(
+        "",
+        max_length=128,
+        description=(
+            DOC_ID_DESCRIPTION
+            + " Leave empty to read readings across the whole library."
+        ),
+    )
     metric: str = Field(
         "", max_length=64, description="Activity metric, for example IC50."
     )
@@ -124,7 +129,6 @@ class QueryActivitiesInput(BaseModel):
 
 class QueryActivitiesOutput(BaseModel):
     doc_id: str
-    short_id: str
     stats: MeasurementDatasetStats
     items: list[ActivityRecordResponse]
 
@@ -189,8 +193,6 @@ async def get_patent_result(
     return CapabilityResult(
         data=GetPatentResultOutput(
             doc_id=facts.doc_id,
-            short_id=short_doc_id(facts.doc_id),
-            run_id=facts.run_id,
             revision=facts.revision,
             projection_status=facts.projection_status,
             collection=request.collection,
@@ -234,7 +236,6 @@ async def query_activities(
     return CapabilityResult(
         data=QueryActivitiesOutput(
             doc_id=request.doc_id,
-            short_id=short_doc_id(request.doc_id),
             stats=stats,
             items=page,
         ),
@@ -268,12 +269,17 @@ register(
     Capability(
         name="query_activities",
         description=(
-            "Canonical reading-level activity dataset for one document. Returns "
-            "every stored measurement, including readings no structure owns, with "
-            "assay, value, page, evidence ids and attributed molecule identities. "
-            "No activity threshold is applied; follow next_offset before claiming "
-            "completeness. Do not reconstruct this dataset from get_patent_result "
-            "counts, Markdown, or search_evidence."
+            "Canonical reading-level activity dataset for one document, or for "
+            "the whole library when doc_id is empty. Returns every stored "
+            "measurement, including readings no structure owns, with assay, "
+            "value, page, evidence ids and attributed molecule identities. "
+            "stats carries the coverage counts; a library-wide call also fills "
+            "stats.by_document with every document's total, attributed and "
+            "unattributed counts plus the unattributed reason breakdown, so do "
+            "not issue one query per document to build that table. "
+            "No activity threshold is applied; follow next_offset before "
+            "claiming completeness. Do not reconstruct this dataset from "
+            "get_patent_result counts, Markdown, or search_evidence."
         ),
         input_model=QueryActivitiesInput,
         output_model=QueryActivitiesOutput,

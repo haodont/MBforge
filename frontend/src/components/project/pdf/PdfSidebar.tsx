@@ -9,17 +9,17 @@
 import type { Dispatch, SetStateAction } from 'react'
 import { useTranslation } from 'react-i18next'
 import Tabs from '@/components/ui/Tabs'
-import Button from '@/components/ui/Button'
 import IconButton from '@/components/ui/IconButton'
 import { ChevronLeftIcon, ChevronRightIcon } from '@/components/icons'
 import { RdkitStructure } from '@/components/chat/markdownExtensions'
 import PageEvidencePane from '@/components/project/PageEvidencePane'
 import MoleculePatentFacts from './MoleculePatentFacts'
 import type { ExtractionResult } from '@/types'
-import type { PatentFactsArtifact } from '@/api/http/library'
+import type { PatentFactsArtifact, PatentFactsSection } from '@/api/http/library'
 import type { DocumentEvidenceItem } from '@/api/http/library'
 import type { PdfSidePaneTab } from './usePdfSidebarState'
 import PatentAnalysisPane from './PatentAnalysisPane'
+import PdfToc from './PdfToc'
 import './PatentAnalysisPane.css'
 
 interface Props {
@@ -32,16 +32,14 @@ interface Props {
   setSidePaneTab: Dispatch<SetStateAction<PdfSidePaneTab>>
   selectedEvidenceId: string | null
   detections: ExtractionResult[]
-  isDetecting: boolean
-  canDetect: boolean
   patentFacts: PatentFactsArtifact | null
   patentFactsLoadError?: boolean
+  moleculeCounts: Record<string, number>
+  onSelectSection: (section: PatentFactsSection) => void
   onOpenEvidence: (evidenceId: string, page?: number | null) => void
   onEvidenceSelect?: (item: DocumentEvidenceItem) => void
   onEvidenceHover?: (item: DocumentEvidenceItem | null) => void
-  onDetect: () => void
   setSelectedDetection: Dispatch<SetStateAction<number | null>>
-  setEditingDetectionIndex: Dispatch<SetStateAction<number | null>>
 }
 
 export default function PdfSidebar({
@@ -54,16 +52,14 @@ export default function PdfSidebar({
   setSidePaneTab,
   selectedEvidenceId,
   detections,
-  isDetecting,
-  canDetect,
   patentFacts,
   patentFactsLoadError,
+  moleculeCounts,
+  onSelectSection,
   onOpenEvidence,
   onEvidenceSelect,
   onEvidenceHover,
-  onDetect,
   setSelectedDetection,
-  setEditingDetectionIndex,
 }: Props) {
   const { t } = useTranslation()
 
@@ -87,9 +83,10 @@ export default function PdfSidebar({
                 { key: 'evidence', label: t('pdf.tabEvidence') },
                 { key: 'molecules', label: t('pdf.tabMolecules') },
                 { key: 'analysis', label: t('patentAnalysis.tab') },
+                { key: 'toc', label: t('pdf.tabToc') },
               ]}
               activeKey={sidePaneTab}
-              onChange={(key) => setSidePaneTab(key === 'molecules' || key === 'analysis' ? key : 'evidence')}
+              onChange={(key) => setSidePaneTab(key === 'molecules' || key === 'analysis' || key === 'toc' ? key : 'evidence')}
               variant="underline"
               size="sm"
               fullWidth
@@ -120,12 +117,9 @@ export default function PdfSidebar({
               <section className="pdf-current-molecules">
                 <div className="pdf-current-molecules__header">
                   <div><strong>{t('pdf.moleculesHeader')}</strong><span>{t('pdf.moleculesCount', { count: detections.length })}</span></div>
-                  <Button variant="primary" onClick={onDetect} disabled={isDetecting || !canDetect}>
-                    {isDetecting ? t('pdf.detecting') : t('pdf.detect')}
-                  </Button>
                 </div>
                 {detections.length === 0 ? <p className="pdf-current-molecules__empty">{t('pdf.moleculesEmpty')}</p> : detections.map((detection, index) => (
-                  <button type="button" className="pdf-current-molecule" key={`${detection.esmiles}-${index}`} onClick={() => { setSelectedDetection(index); setEditingDetectionIndex(index) }}>
+                  <button type="button" className="pdf-current-molecule" key={`${detection.esmiles}-${index}`} onClick={() => setSelectedDetection(index)}>
                     {detection.esmiles ? <RdkitStructure smiles={detection.smiles || detection.esmiles} /> : <span className="pdf-current-molecule__fallback">{t('pdf.structureUnavailable')}</span>}
                     <span className="pdf-current-molecule__meta"><strong>{detection.name || t('pdf.moleculeFallbackName', { index: index + 1 })}</strong><span>{Math.round(detection.moldet_conf * 100)}%</span></span>
                     <MoleculePatentFacts facts={patentFacts} detection={detection} />
@@ -138,6 +132,15 @@ export default function PdfSidebar({
                 facts={patentFacts}
                 loadError={patentFactsLoadError}
                 onOpenEvidence={onOpenEvidence}
+              />
+            )}
+            {sidePaneTab === 'toc' && (
+              <PdfToc
+                facts={patentFacts}
+                loadError={patentFactsLoadError}
+                currentPage={currentPage}
+                moleculeCounts={moleculeCounts}
+                onSelectSection={onSelectSection}
               />
             )}
           </div>

@@ -1,32 +1,27 @@
 """Unified review center endpoints.
 
-Provides a single paginated queue and decision API for pending candidates
-across Markush review, molecule corrections, and other reviewable entities.
-Each decision is persisted with versioned optimistic-lock semantics. All
-queue operations delegate to :mod:`mbforge.service.use_cases.review_queue`.
+Reads plus the one human decision write: the review center records a person's
+confirm/reject click through :func:`decide_items`, the same use case the
+``decide_review`` capability calls. The agent path still asks the person first.
+All queue reads delegate to :mod:`mbforge.service.use_cases.review_queue`.
 """
 
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 from fastapi import APIRouter, Query
 
-from mbforge.api.http._path_utils import resolve_library_root
 from mbforge.service.dto.review import (
-    ReviewClearRequest,
-    ReviewClearResponse,
     ReviewDecisionRequest,
     ReviewDecisionResponse,
-    ReviewFilterDecisionRequest,
     ReviewHistoryResponse,
     ReviewQueueItem,
     ReviewQueueResponse,
     ReviewStatsResponse,
 )
 from mbforge.service.use_cases.review_queue import (
-    clear_all_review_queue,
-    decide_filtered,
     decide_items,
     entity_history,
     item_detail,
@@ -74,39 +69,15 @@ async def review_item(
 
 
 @router.post("/decide", response_model=ReviewDecisionResponse)
-async def review_decide(body: ReviewDecisionRequest) -> ReviewDecisionResponse:
-    return await asyncio.to_thread(
-        decide_items, body.library_root, body.action, body.reason, body.items
-    )
-
-
-@router.post("/decide-filtered", response_model=ReviewDecisionResponse)
-async def review_decide_filtered(
-    body: ReviewFilterDecisionRequest,
+async def review_decide(
+    request: ReviewDecisionRequest,
+    library_root: str | None = Query(default=None),
 ) -> ReviewDecisionResponse:
-    """Decide every pending item matching a server-side filter.
-
-    ``target_kind=evidence`` approves all text-level proposals; ``doc_id``
-    scopes the batch to one patent. Each item still goes through its own
-    decision handler, so a kind-specific side effect is not skipped.
-    """
+    """Record the person's confirm/reject on one queue item."""
+    row = SimpleNamespace(kind=request.kind, id=request.item_id, choice=request.choice)
     return await asyncio.to_thread(
-        decide_filtered,
-        str(resolve_library_root(body.library_root)),
-        kind=body.kind,
-        doc_id=body.doc_id,
-        target_kind=body.target_kind,
-        action=body.action,
-        reason=body.reason,
-        limit=body.limit,
+        decide_items, library_root, request.action, request.reason, [row]
     )
-
-
-@router.post("/clear", response_model=ReviewClearResponse)
-async def review_clear(body: ReviewClearRequest) -> ReviewClearResponse:
-    """Empty the entire review center (queue rows + their audit trail)."""
-    result = await asyncio.to_thread(clear_all_review_queue, body.library_root)
-    return ReviewClearResponse(**result)
 
 
 @router.get("/history", response_model=ReviewHistoryResponse)

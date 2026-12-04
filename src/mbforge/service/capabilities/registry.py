@@ -30,9 +30,8 @@ CapabilityMode = Literal["readonly", "edit"]
 
 #: Shown to agents in the published input schema: what a ``doc_id`` may be.
 DOC_ID_DESCRIPTION = (
-    "Document reference: the full 64-character doc_id, a unique doc_id "
-    "prefix (8 hex characters or more), the exact file name, the exact "
-    "document title, or the 12-character short_id returned by resolve_document."
+    "Document reference: the 8-character doc_id, the exact file name, or "
+    "the exact document title."
 )
 
 
@@ -110,8 +109,8 @@ def _resolve_document_reference(
 ) -> dict[str, Any]:
     """Map a human document reference in *payload* to its canonical doc_id.
 
-    Agents and users hold a title, a file name, or a hash prefix — not the
-    64-character SHA-256 id. Resolution happens once, here, so every
+    Agents and users may hold a title or a file name rather than the
+    8-character ``doc_id``. Resolution happens once, here, so every
     document-scoped capability accepts the same references. A reference that
     matches nothing is left untouched: the handler then reports the document
     as missing, exactly as it did before.
@@ -148,7 +147,12 @@ async def invoke(
             _resolve_document_reference(context, payload)
         )
     except PydanticValidationError as exc:
-        errors = exc.errors(include_input=False, include_url=False)
+        # A validator's ``raise ValueError`` lands in the error context as the
+        # exception object itself, which no JSON response can carry; the message
+        # already states the constraint, so the context is dropped.
+        errors = exc.errors(
+            include_input=False, include_url=False, include_context=False
+        )
         fields = "; ".join(
             f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
             for error in errors

@@ -38,7 +38,6 @@ DOC = "doc-1"
 def _artifact(**overrides: Any) -> PatentFactsArtifact:
     payload: dict[str, Any] = {
         "doc_id": DOC,
-        "run_id": "run-1",
         "entries": [],
         "measurements": [],
     }
@@ -97,7 +96,7 @@ def test_reads_prefer_the_snapshot_and_repair_a_failed_projection(
     _publish(tmp_path, _artifact(entries=[{"entry_id": "e-1", "label_key": "1"}]))
     path = LibraryLayout(tmp_path).patent_facts_json(DOC)
     path.write_text(
-        json.dumps({"doc_id": DOC, "run_id": "tampered", "revision": 1}),
+        json.dumps({"doc_id": DOC, "revision": 1}),
         encoding="utf-8",
     )
 
@@ -110,7 +109,6 @@ def test_reads_prefer_the_snapshot_and_repair_a_failed_projection(
     assert facts.projection_status == "current"
     assert [entry["entry_id"] for entry in facts.entries] == ["e-1"]
     assert json.loads(path.read_text(encoding="utf-8"))["revision"] == 1
-    assert json.loads(path.read_text(encoding="utf-8"))["run_id"] == "run-1"
 
     from mbforge.service.use_cases.documents import patent_facts as patent_facts_module
 
@@ -241,6 +239,7 @@ def test_a_withheld_drawing_becomes_a_review_item(tmp_path) -> None:
     stored nowhere, so no reading could name it and no queue asked anyone to
     look. A withheld concrete structure is now an item a person can promote; a
     scaffold is still not one, because the document cannot have measured it.
+    A small closed reagent likewise stays out: it owns no SAR reading.
     """
     from mbforge.db.sqlite.database import DatabaseManager
     from mbforge.domain.molecule import Molecule
@@ -253,7 +252,11 @@ def test_a_withheld_drawing_becomes_a_review_item(tmp_path) -> None:
     DatabaseManager.get(str(tmp_path)).initialize()
     review = get_repositories(str(tmp_path)).review
 
-    def _candidate(smiles: str, page: int) -> Molecule:
+    def _candidate(
+        smiles: str,
+        page: int,
+        reasons: tuple[str, ...] = ("context_numbered_r_group",),
+    ) -> Molecule:
         return Molecule(
             canonical_smiles=smiles,
             esmiles=smiles,
@@ -264,7 +267,7 @@ def test_a_withheld_drawing_becomes_a_review_item(tmp_path) -> None:
             ],
             properties={
                 "structure_role": "review_required",
-                "structure_role_reasons": ["context_numbered_r_group"],
+                "structure_role_reasons": list(reasons),
             },
         )
 
@@ -274,6 +277,7 @@ def test_a_withheld_drawing_becomes_a_review_item(tmp_path) -> None:
         [
             _candidate("COc1ccc(C(=O)NC2CCCCC2)cc1", 31),
             _candidate("*c1ccccc1", 5),
+            _candidate("CCO", 7, ("small_closed_structure",)),
         ],
     )
 

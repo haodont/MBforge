@@ -19,7 +19,7 @@ are kept: they are the part that shows the loop is real and not a narrative.
    reingest ≈ 7 min) and read the scoreboard again.
 6. **Write the finding where the next session will look**: `TODO/INDEX.md` (facts and
    next probe), `docs/known-limitations.md` (what is deliberately unsupported), and
-   `agent/skills/patent-binding-repair/SKILL.md` (the procedure).
+   `agent/skills/patent-activity-binding/SKILL.md` (the procedure).
 
 ## Measured series (readings attributed / total, six CN patents)
 
@@ -67,7 +67,7 @@ Each was a confident hypothesis that a probe destroyed. They are why step 3 exis
 - `explain_reading` capability — one read that returns the six links between a
   printed reading and its structure, plus the next step. It exists because every
   diagnosis in this log rebuilt that chain by hand.
-- `agent/skills/patent-binding-repair/SKILL.md` — the procedure, including the four
+- `agent/skills/patent-activity-binding/SKILL.md` — the procedure, including the four
   caption bands, the `1-`/`I-` equivalence, the group-caption class, and "verify the
   rule on the text before re-running the pipeline".
 - `TODO/INDEX.md` — every measured fact and the **next probe**, so a new session

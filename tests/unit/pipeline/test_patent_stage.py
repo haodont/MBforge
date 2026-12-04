@@ -23,6 +23,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from decimal import Decimal
 from pathlib import Path
+from typing import ClassVar
 
 import pytest
 
@@ -66,7 +67,6 @@ def _make_ctx(tmp_path: Path, pages: list[FakePage]) -> PipelineContext:
         pdf_path=tmp_path / "source.pdf",
         library_root=tmp_path,
         doc_id="doc1",
-        run_id="run-1",
     )
     ctx.extracted = ExtractedDocument(
         raw_text="\n".join(p.text for p in pages),
@@ -381,6 +381,21 @@ def test_an_assay_method_comes_from_the_title_only_when_it_names_one() -> None:
     )
     assert lower is not None and lower["assay_type"] == "ic50"
 
+    # A receptor with no digit in its name is a configured target, not a
+    # generic heading word. ``FLIPR``/``Assay``/``Test`` must stay untargeted.
+    egfr = extract_assay_method_from_title(
+        "Example 3: EGFR Inhibition Assay", "d", "s3", 3, 3
+    )
+    assert egfr is not None and egfr["target"] == "EGFR"
+    pdl1 = extract_assay_method_from_title(
+        "Test Example 4: PD-L1 Antagonist Activity", "d", "s4", 4, 4
+    )
+    assert pdl1 is not None and pdl1["target"] == "PD-L1"
+    platform = extract_assay_method_from_title(
+        "Example 5: FLIPR Calcium Mobilization Assay", "d", "s5b", 5, 5
+    )
+    assert platform is not None and platform["target"] is None
+
 
 def test_a_body_assay_block_declares_the_assay_its_table_reports() -> None:
     """A ``测试例`` heading in the section body declares the assay above its table.
@@ -622,21 +637,21 @@ def test_a_printed_title_name_is_kept_verbatim_and_a_non_name_refused() -> None:
 
 
 def test_a_printed_mass_is_checked_against_the_structure() -> None:
-    """Ethanol weighs 46.04: a printed 200.0 [M+H]+ is worth review, 47.0 is not."""
+    """A 136.09 Da structure: a printed 300.0 [M+H]+ is worth review, 137.1 is not."""
 
     class _Structure:
         mol_id = "MOL-77"
-        canonical_smiles = "CCO"
+        canonical_smiles = "CCOc1ccc(C)cc1"
         name = "77"
-        properties = {"ocr_labels_primary": "77"}
-        detections: list = []
+        properties: ClassVar[dict] = {"ocr_labels_primary": "77"}
+        detections: ClassVar[list] = []
 
     mismatches = find_mass_mismatches(
         [
             {
                 "technique": "ms",
                 "label_key": "77",
-                "raw_text": "化合物77：MS (ESI) m/z: 200.0 [M+H]+",
+                "raw_text": "化合物77：MS (ESI) m/z: 300.0 [M+H]+",
                 "evidence_ids": ["ev-ms"],
             }
         ],
@@ -645,8 +660,8 @@ def test_a_printed_mass_is_checked_against_the_structure() -> None:
 
     assert len(mismatches) == 1
     assert mismatches[0]["mol_id"] == "MOL-77"
-    assert mismatches[0]["printed_mz"] == 200.0
-    assert mismatches[0]["delta"] > 150  # ~152 Da off, nothing like a rounding error
+    assert mismatches[0]["printed_mz"] == 300.0
+    assert mismatches[0]["delta"] > 150  # ~163 Da off, nothing like a rounding error
 
     assert (
         find_mass_mismatches(
@@ -654,7 +669,7 @@ def test_a_printed_mass_is_checked_against_the_structure() -> None:
                 {
                     "technique": "ms",
                     "label_key": "77",
-                    "raw_text": "化合物77：MS (ESI) m/z: 47.0 [M+H]+",
+                    "raw_text": "化合物77：MS (ESI) m/z: 137.1 [M+H]+",
                     "evidence_ids": ["ev-ms"],
                 }
             ],
@@ -686,7 +701,6 @@ def test_patent_stage_publishes_entries_assays_and_structure_free_facts(
     ]
     ctx = _make_ctx(tmp_path, pages)
     blocks = _seed_evidence(tmp_path, pages)
-    ctx.run_id = "runabc123"
 
     result = PatentStage().execute(ctx)
 
@@ -701,7 +715,6 @@ def test_patent_stage_publishes_entries_assays_and_structure_free_facts(
 
     facts = load_patent_facts(tmp_path, "doc1")
     assert facts is not None
-    assert facts.run_id == "runabc123"
     assert [e["label_raw"] for e in facts.entries] == ["化合物1", "化合物2"]
     assert len(facts.examples) == 2
     assert "schema_version" not in facts.model_dump()
@@ -782,8 +795,8 @@ def test_patent_stage_publishes_entries_assays_and_structure_free_facts(
     )
 
     candidate = Molecule(
-        canonical_smiles="CCO",
-        esmiles="CCO",
+        canonical_smiles="CCOc1ccc(C)cc1",
+        esmiles="CCOc1ccc(C)cc1",
         name="",
         sources=["image"],
         detections=[
@@ -806,8 +819,8 @@ def test_patent_stage_publishes_entries_assays_and_structure_free_facts(
             detections=candidate.detections,
         ),
         Molecule(
-            canonical_smiles="CCN",
-            esmiles="CCN",
+            canonical_smiles="CCNc1ccc(C)cc1",
+            esmiles="CCNc1ccc(C)cc1",
             name="20",
             status="rejected",
             detections=candidate.detections,
@@ -821,7 +834,7 @@ def test_patent_stage_publishes_entries_assays_and_structure_free_facts(
     assert link_facts is not None
     linked_entry = link_facts.entries[0]
     saved_measurement = link_facts.measurements[0]
-    assert linked_entry["entity_id"] == "CCO"
+    assert linked_entry["entity_id"] == "CCOc1ccc(C)cc1"
     assert saved_measurement["compound_entry_id"] == linked_entry["entry_id"]
     assert (
         saved_measurement["assay_method_id"]
@@ -836,7 +849,7 @@ def test_patent_stage_publishes_entries_assays_and_structure_free_facts(
             "SELECT mol_id, smiles, activity, activity_type, units FROM molecules"
         ).fetchone()
     assert molecule is not None
-    assert tuple(molecule) == ("CCO", "CCO", 10.0, "IC50", "nM")
+    assert tuple(molecule) == ("CCOc1ccc(C)cc1", "CCOc1ccc(C)cc1", 10.0, "IC50", "nM")
 
     # A structure alone is not enough to enter the molecule database.
     monkeypatch.setattr(
@@ -861,8 +874,8 @@ def test_patent_stage_publishes_entries_assays_and_structure_free_facts(
     bare_ctx = _make_ctx(bare_root, [FakePage(1, "实施例1：化合物20的制备")])
     bare_ctx.candidates = [
         Molecule(
-            canonical_smiles="CCO",
-            esmiles="CCO",
+            canonical_smiles="CCOc1ccc(C)cc1",
+            esmiles="CCOc1ccc(C)cc1",
             name="",
             sources=["image"],
             detections=[
@@ -993,7 +1006,7 @@ def test_patent_stage_does_not_invent_activity_pairs_from_mass_alone(
         conn.execute(
             "INSERT INTO molecules (mol_id, smiles, canonical_smiles, source_doc) "
             "VALUES (?, ?, ?, ?)",
-            ("unlabelled", "CCO", "CCO", "doc1"),
+            ("unlabelled", "CCOc1ccc(C)cc1", "CCOc1ccc(C)cc1", "doc1"),
         )
         conn.commit()
 
@@ -1023,7 +1036,7 @@ def test_a_disputed_designation_publishes_no_activity_pair(tmp_path: Path) -> No
         conn.execute(
             "INSERT INTO molecules (mol_id, smiles, canonical_smiles, name, source_doc) "
             "VALUES (?, ?, ?, ?, ?)",
-            ("m1", "CCO", "CCO", "1", "doc1"),
+            ("m1", "CCOc1ccc(C)cc1", "CCOc1ccc(C)cc1", "1", "doc1"),
         )
         conn.commit()
     readings = [
@@ -1049,17 +1062,8 @@ def test_a_disputed_designation_publishes_no_activity_pair(tmp_path: Path) -> No
 
     assert disputed == []
     assert [(pair["declared_key"], pair["smiles"]) for pair in admitted] == [
-        ("1", "CCO")
+        ("1", "CCOc1ccc(C)cc1")
     ]
-
-
-def test_patent_stage_requires_a_run_id(tmp_path: Path) -> None:
-    ctx = PipelineContext(
-        pdf_path=tmp_path / "s.pdf", library_root=tmp_path, doc_id="d"
-    )
-    result = PatentStage().execute(ctx)
-    assert result.status == "error"
-    assert result.error_code == "MISSING_CONTEXT"
 
 
 def test_republishing_replaces_the_document_artifact(tmp_path: Path) -> None:
@@ -1069,13 +1073,11 @@ def test_republishing_replaces_the_document_artifact(tmp_path: Path) -> None:
     PatentStage().execute(ctx)
     first = load_patent_facts(tmp_path, "doc1")
     assert first is not None
-    first_run = first.run_id
 
-    ctx.run_id = "runsecond"
     PatentStage().execute(ctx)
     second = load_patent_facts(tmp_path, "doc1")
     assert second is not None
-    assert second.run_id == "runsecond" != first_run
+    assert second.revision == first.revision + 1
     artifact_path = tmp_path / "storage" / "doc1" / "patent_facts.json"
     assert artifact_path.is_file()
     assert not (tmp_path / "storage" / "doc1" / "runs").exists()
@@ -1219,21 +1221,21 @@ def test_a_structure_answers_only_to_the_designation_its_drawings_agree_on() -> 
     # misreading of a printing of the other compound. The other structure is
     # drawn three times and says 40 every time.
     candidates = [
-        _candidate("CCO", ["化合物47", "化合物47", "化合物40"]),
-        _candidate("CCN", ["化合物40", "化合物40", "化合物40"]),
+        _candidate("CCOc1ccc(C)cc1", ["化合物47", "化合物47", "化合物40"]),
+        _candidate("CCNc1ccc(C)cc1", ["化合物40", "化合物40", "化合物40"]),
     ]
     issues: list[dict] = []
 
     associate_facts([section], entries, [], [], candidates, {"ev-1"}, issues)
 
-    assert entries[0]["entity_id"] == "CCN"
+    assert entries[0]["entity_id"] == "CCNc1ccc(C)cc1"
     assert entries[0]["linking_status"] == "linked"
-    assert entries[1]["entity_id"] == "CCO"
+    assert entries[1]["entity_id"] == "CCOc1ccc(C)cc1"
     assert entries[1]["linking_status"] == "linked"
     assert [issue["code"] for issue in issues] == []
 
     # A structure whose two designations tie owns neither of them.
-    tied = _candidate("CCO", ["化合物40", "化合物47"])
+    tied = _candidate("CCOc1ccc(C)cc1", ["化合物40", "化合物47"])
     tied_entries = [_entry("entry-40", "化合物40", "sec-1")]
     tied_issues: list[dict] = []
 
@@ -1258,9 +1260,9 @@ def test_a_reading_pairs_with_the_structure_its_compound_number_names(
     )
 
     molecule = Molecule(
-        mol_id="CCO",
-        canonical_smiles="CCO",
-        esmiles="CCO",
+        mol_id="CCOc1ccc(C)cc1",
+        canonical_smiles="CCOc1ccc(C)cc1",
+        esmiles="CCOc1ccc(C)cc1",
         name="A-1",
         sources=["image"],
         detections=[
@@ -1284,7 +1286,7 @@ def test_a_reading_pairs_with_the_structure_its_compound_number_names(
 
     assert len(pairs) == 1
     assert pairs[0]["declared_key"] == "A-1"
-    assert pairs[0]["smiles"] == "CCO"
+    assert pairs[0]["smiles"] == "CCOc1ccc(C)cc1"
     # The document prints no mass for the compound, so the pair says so.
     assert pairs[0]["verified_by_mass"] is False
 
@@ -1380,8 +1382,8 @@ def test_an_example_label_with_no_section_cites_the_compound_it_names() -> None:
     section = _example_section("sec-6", "实施例6：化合物27A的制备")
     issues: list[dict] = []
     drawn = Molecule(
-        canonical_smiles="CCO",
-        esmiles="CCO",
+        canonical_smiles="CCOc1ccc(C)cc1",
+        esmiles="CCOc1ccc(C)cc1",
         name="27A",
         status="pending",
         detections=[
@@ -1657,6 +1659,86 @@ def test_an_example_identity_takes_the_structure_its_product_statement_names() -
     # The reading binds to the product entry: that is the structure owner. The
     # identity only has to stop being the end of the line.
     assert measurement["compound_entry_id"] in {"entry-44", "entry-example-44"}
+
+
+def test_an_example_states_its_product_as_an_amount_with_no_verb() -> None:
+    """CN120943813A's 实施例49 prints ``13.47mg化合物49`` and no ``得到``.
+
+    The route has two shapes: ``得到33.75mg化合物44`` (verb + amount) and
+    ``合成方法参考实施例25,13.47mg化合物49.`` (amount only, closing the passage).
+    Requiring the verb left the second shape unowned — 化合物49 was drawn, printed
+    and characterised, yet the reading citing 实施例 49 resolved to no structure.
+    """
+    section = ParsedSection(
+        section_id="sec-49",
+        title="实施例49",
+        kind="example",
+        page_start=93,
+        page_end=93,
+        raw_text=(
+            "[0666] 实施例49\n"
+            "[0667] 3-氯-N-((1R,3S)-3-氨基环己基)-1-甲基-1H-吡唑-4-甲酰胺\n"
+            "[0668]\n49\n"
+            "[0669]合成方法参考实施例25,13.47mg化合物49.\n"
+            "[0670] MS(ESI)M/Z:563.02[M+H]+\n"
+            "[0671] 1H NMR(400MHz,DMSO-d6) δ8.43(d,J=8.9Hz,1H)."
+        ),
+        labels=[],
+        esmiles_candidate_ids=[],
+        evidence_ids=["ev-0666", "ev-0669"],
+        title_evidence_ids=["ev-0666"],
+        heading_line="实施例49",
+    )
+    identity = {
+        "entry_id": "entry-example-49",
+        "label_raw": "实施例49",
+        "label_key": "@example:49",
+        "entry_role": "example",
+        "section_id": "sec-49",
+        "evidence_ids": ["ev-0666"],
+        "entity_id": None,
+    }
+    product = {
+        "entry_id": "entry-49",
+        "label_raw": "化合物49",
+        "label_key": "49",
+        "entry_role": "prepared",
+        "section_id": "sec-49",
+        "evidence_ids": ["ev-0669"],
+        "entity_id": "COc1ccc(C(=O)Nc2ccccc2)cc1",
+    }
+    measurement = {
+        "measurement_id": "m-49",
+        "provenance": {"reference_raw": "实施例 49", "reference_key": "49"},
+        "evidence_ids": ["ev-table-94"],
+        "page_num": 94,
+    }
+    # The section also carries a title-backed entry for the same designation, and
+    # that entry never resolved to a drawing: it must not win over the product.
+    unresolved = {
+        "entry_id": "entry-49-unresolved",
+        "label_raw": "化合物49",
+        "label_key": "49",
+        "entry_role": "prepared",
+        "section_id": "sec-49",
+        "evidence_ids": ["ev-0666"],
+        "entity_id": None,
+    }
+    issues: list[dict] = []
+
+    associate_facts(
+        [section],
+        [identity, unresolved, product],
+        [],
+        [measurement],
+        [],
+        {"ev-0666", "ev-0669", "ev-table-94"},
+        issues,
+    )
+
+    # The reading now names the compound the example prepared, so its structure
+    # owner is the product's drawing instead of an empty declared entry.
+    assert measurement["compound_entry_id"] == "entry-49"
 
 
 def test_an_example_text_opens_with_the_previous_examples_tail() -> None:

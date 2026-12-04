@@ -31,8 +31,21 @@ logger = get_logger(__name__)
 
 #: A reprint is read at this multiple of the Extract DPI. MolParser's own
 #: training crops are generous; doubling was enough to separate the two readings
-#: of the same drawing in the corpus.
+#: of the same drawing in the corpus. The literal is the schema default; the
+#: render call reads the configured value.
 REPRINT_SCALE = 2.0
+
+
+def _reprint_scale() -> float:
+    from mbforge.foundation.config import load_patent_rules
+
+    return load_patent_rules().reprint_scale
+
+
+def _tolerance() -> float:
+    from mbforge.foundation.config import load_patent_rules
+
+    return load_patent_rules().mass_tolerance_da
 
 
 def _render_crop(
@@ -57,9 +70,9 @@ def _recognize(image_bytes: bytes) -> str:
     """Read the structure in a crop; an unavailable model yields ``""``."""
     from PIL import Image
 
-    from mbforge.foundation.inference import molparser
+    from mbforge.service.ports import get_runtime
 
-    result = molparser.predict(Image.open(io.BytesIO(image_bytes)))
+    result = get_runtime().molparser.predict(Image.open(io.BytesIO(image_bytes)))
     return str(getattr(result, "smiles", "") or "")
 
 
@@ -95,10 +108,9 @@ def recover_structures_by_printed_mass(
     names the compound can bind to them. A correction that does not match the
     printed mass is not applied: the mismatch stays a review item.
     """
+    from mbforge.foundation.chemistry import exact_mass
     from mbforge.foundation.ids import stable_id
-    from mbforge.service.pipeline.detection.label_recovery import exact_mass
     from mbforge.service.pipeline.patent.rules.characterization import (
-        MASS_TOLERANCE_DA,
         adduct_mass_delta,
         find_mass_mismatches,
     )
@@ -131,7 +143,7 @@ def recover_structures_by_printed_mass(
             continue
         try:
             image = render(
-                str(pdf_path), int(detection.page), detection.bbox, REPRINT_SCALE
+                str(pdf_path), int(detection.page), detection.bbox, _reprint_scale()
             )
             smiles = recognize(image)
         except Exception as exc:  # noqa: BLE001 - a failed reprint is not fatal
@@ -145,7 +157,7 @@ def recover_structures_by_printed_mass(
         if delta_mass is None or structure_mass is None:
             continue
         printed = float(mismatch["printed_mz"])
-        if abs(printed - (structure_mass + delta_mass)) > MASS_TOLERANCE_DA:
+        if abs(printed - (structure_mass + delta_mass)) > _tolerance():
             # A reprint that still disagrees is not a correction.
             continue
 
@@ -160,7 +172,7 @@ def recover_structures_by_printed_mass(
                 "code": "structure_recovered_from_reprint",
                 "message": (
                     f"{mismatch['label_key']}: reprinted drawing at "
-                    f"{REPRINT_SCALE:g}x reads {canonical}, matching the printed "
+                    f"{_reprint_scale():g}x reads {canonical}, matching the printed "
                     f"m/z {printed:g}"
                 ),
                 "severity": "warning",
@@ -239,15 +251,14 @@ def promote_structures_by_printed_mass(
     concrete drawing, and a scaffold is never a candidate. The molecule is stored
     under the designation so the association can then bind the readings by rule.
     """
+    from mbforge.foundation.chemistry import exact_mass
     from mbforge.foundation.ids import stable_id
-    from mbforge.service.pipeline.detection.label_recovery import exact_mass
     from mbforge.service.pipeline.detection.structure_role import (
         PROPERTY_KEY,
         classify_structure_role,
     )
     from mbforge.service.pipeline.patent.candidate_labels import candidate_label_keys
     from mbforge.service.pipeline.patent.rules.characterization import (
-        MASS_TOLERANCE_DA,
         adduct_mass_delta,
         printed_ms_mz,
     )
@@ -292,7 +303,7 @@ def promote_structures_by_printed_mass(
             )
             if structure_mass is None:
                 continue
-            if abs(printed - (structure_mass + delta_mass)) <= MASS_TOLERANCE_DA:
+            if abs(printed - (structure_mass + delta_mass)) <= _tolerance():
                 matches.append(candidate)
         if len(matches) != 1:
             continue

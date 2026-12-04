@@ -11,7 +11,6 @@ from mbforge.domain.types import DetectionSource
 from mbforge.service.pipeline.extract.text import (
     ExtractedDocument,
     PageContent,
-    TextSpan,
 )
 from mbforge.service.use_cases.documents.pdf_layout import (
     build_document_overlay,
@@ -32,20 +31,40 @@ def _save_synthetic(tmp_path, doc_id: str = "doc-1") -> None:
             PageContent(
                 page_num=1,
                 text="title",
-                text_spans=[
-                    TextSpan(
-                        text="(19)国家知识产权局",
-                        bbox=(71.37, 48.26, 197.03, 62.26),
-                        block_type=0,
-                    ),
-                    TextSpan(
-                        text="A | B",
-                        bbox=(20.0, 70.0, 80.0, 90.0),
-                        block_type=2,
-                    ),
-                    TextSpan(text="", bbox=(450.9, 243.9, 524.4, 277.6), block_type=1),
+                regions=[
+                    {
+                        "region_id": "r0",
+                        "kind": "text",
+                        "type": "text",
+                        "bbox": [71.37, 48.26, 197.03, 62.26],
+                        "reading_order": 0,
+                        "text": "(19)国家知识产权局",
+                    },
+                    {
+                        "region_id": "r1",
+                        "kind": "tab",
+                        "type": "table",
+                        "bbox": [20.0, 70.0, 80.0, 90.0],
+                        "reading_order": 1,
+                        "text": "A | B",
+                    },
+                    {
+                        "region_id": "r2",
+                        "kind": "figcx",
+                        "type": "image",
+                        "bbox": [154.87, 249.17, 232.62, 290.83],
+                        "reading_order": 2,
+                        "text": "",
+                    },
+                    {
+                        "region_id": "r3",
+                        "kind": "figcx",
+                        "type": "image",
+                        "bbox": [450.9, 243.9, 524.4, 277.6],
+                        "reading_order": 3,
+                        "text": "",
+                    },
                 ],
-                figure_bboxes=[(154.87, 249.17, 232.62, 290.83)],
             ),
             PageContent(page_num=2, text="claims"),
         ],
@@ -53,7 +72,6 @@ def _save_synthetic(tmp_path, doc_id: str = "doc-1") -> None:
     publish_v2_run(
         tmp_path,
         doc_id,
-        "run-1",
         extracted,
         [],
         width=600.0,
@@ -81,7 +99,6 @@ def _save_detections(
     publish_v2_run(
         tmp_path,
         doc_id,
-        "run-2",
         extracted,
         candidates,
         stats,
@@ -126,11 +143,20 @@ def test_overlay_blocks_read_sql_evidence_in_reading_order(tmp_path) -> None:
             PageContent(
                 page_num=1,
                 text="text",
-                text_spans=[TextSpan("text", (10.0, 20.0, 30.0, 50.0))],
+                regions=[
+                    {
+                        "region_id": "r0",
+                        "kind": "text",
+                        "type": "text",
+                        "bbox": [10.0, 20.0, 30.0, 50.0],
+                        "reading_order": 0,
+                        "text": "text",
+                    }
+                ],
             )
         ],
     )
-    publish_v2_run(tmp_path, doc_id, "run-1", extracted, [], width=200.0, height=300.0)
+    publish_v2_run(tmp_path, doc_id, extracted, [], width=200.0, height=300.0)
 
     joined = build_document_overlay(str(tmp_path), doc_id, "/p.pdf")
 

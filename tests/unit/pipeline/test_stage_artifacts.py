@@ -16,19 +16,23 @@ from mbforge.db.source_evidence import persist_source_evidence
 from mbforge.domain.evidence import SourceEvidence
 from mbforge.domain.molecule import Molecule
 from mbforge.domain.types import DetectionSource, ExtractionResult
-from mbforge.service.pipeline.artifacts import (
-    load_detections,
-    load_extracted,
+from mbforge.service.pipeline.artifacts.candidate_cache import (
+    load_candidate_cache,
+    save_candidate_cache,
+)
+from mbforge.service.pipeline.artifacts.evidence_join import (
+    load_document_evidence,
     mint_evidence,
 )
 from mbforge.service.pipeline.artifacts.evidence_models import PageFrame
 from mbforge.service.pipeline.artifacts.hydration import (
     hydrate_context_from_evidence,
+    load_detections,
+    load_extracted,
 )
 from mbforge.service.pipeline.extract.text import (
     ExtractedDocument,
     PageContent,
-    TextSpan,
 )
 from mbforge.service.pipeline.run.context import PipelineContext
 
@@ -64,10 +68,6 @@ def _layout_extracted() -> ExtractedDocument:
                 "text": "",
             },
         ],
-        # The producer also derives these legacy views; they must not be minted
-        # a second time.
-        text_spans=[TextSpan("Compound 1", text_bbox, 0)],
-        figure_bboxes=[chem_bbox],
     )
     return ExtractedDocument(
         raw_text="Compound 1",
@@ -176,9 +176,6 @@ def test_mint_maps_layout_regions_once_in_reading_order(tmp_path: Path) -> None:
             "text": "left",
         },
     ]
-    extracted.pages[0].text_spans = []
-    extracted.pages[0].figure_bboxes = []
-
     evidence = _mint(tmp_path, extracted=extracted)
 
     assert [item.bbox for item in evidence] == [left, right]
@@ -284,13 +281,13 @@ def test_evidence_readers_restore_pages_and_hydrate_context(tmp_path: Path) -> N
     assert restored.parser == "layout"
     assert restored.page_count == 1
     assert restored.pages[0].page_num == 1
-    assert restored.pages[0].text_spans[0].text == "Compound 1"
+    assert "Compound 1" in restored.pages[0].text
 
     document_md = tmp_path / "storage" / DOC / "document.md"
     document_md.write_text("# T\n", encoding="utf-8")
 
     ctx = PipelineContext(
-        pdf_path=tmp_path / "x.pdf", library_root=tmp_path, doc_id=DOC, run_id="run-1"
+        pdf_path=tmp_path / "x.pdf", library_root=tmp_path, doc_id=DOC
     )
     hydrate_context_from_evidence(ctx)
 
@@ -308,6 +305,35 @@ def test_evidence_readers_restore_pages_and_hydrate_context(tmp_path: Path) -> N
             bbox=None,  # type: ignore[arg-type]
             raw_text="legacy",
         )
+
+
+def test_hydration_reuses_a_cached_candidate_and_fences_it_by_evidence(
+    tmp_path: Path,
+) -> None:
+    """The attempt cache skips the SQL rebuild, but only for the same evidence."""
+    _archive_crop(tmp_path)
+    persist_source_evidence(tmp_path, _mint(tmp_path, results=[_result()]))
+    evidence = load_document_evidence(tmp_path, DOC)
+    staging = tmp_path / "storage" / DOC / ".staging"
+
+    cached = _candidate()
+    cached.properties["cache_marker"] = True
+    cached.detections[0].evidence_id = "ev-cached"
+    save_candidate_cache(staging, DOC, evidence, [cached])
+
+    ctx = PipelineContext(
+        pdf_path=tmp_path / "x.pdf",
+        library_root=tmp_path,
+        doc_id=DOC,
+        staging_dir=staging,
+    )
+    hydrate_context_from_evidence(ctx)
+
+    assert ctx.candidates[0].properties["cache_marker"] is True
+    assert ctx.candidates[0].detections[0].evidence_id == "ev-cached"
+
+    changed = [replace(evidence[0], evidence_id="ev-other")]
+    assert load_candidate_cache(staging, DOC, changed) is None
 
 
 def _layout_extracted_with_table() -> ExtractedDocument:
@@ -369,3 +395,86 @@ def test_masked_table_cells_keep_the_label_read_from_the_crop(tmp_path: Path) ->
         if item.kind == "tab"
     )
     assert "[MOL:0]" in unlabelled.raw_text
+
+
+def test_one_detection_mints_one_molecule_row_for_both_consumers(
+    tmp_path: Path,
+) -> None:
+    """The mask and the recognizer must land on the same evidence id.
+
+    One MolDet scan feeds two consumers: the layout pass masks the box out of
+    text recognition, the molecule pass cuts it into a crop. Evidence identity
+    is a hash of the rounded bbox, so when the crop path rounded to integer
+    pixels first the two differed by ~0.17 pt at 200 DPI and minted a second,
+    empty row — which is what a ``[MOL:n]`` token then resolved to, finding no
+    structure. Both now convert through ``normalized_box_to_pdf``.
+    """
+    from types import SimpleNamespace
+
+    from mbforge.service.pipeline.layout.drawing_tokens import evidence_tokens
+    from mbforge.service.pipeline.layout.regions import (
+        molecule_regions,
+        normalized_box_to_pdf,
+    )
+
+    _archive_crop(tmp_path)
+    normalized = (0.3981, 0.0919, 0.5137, 0.1406)
+    page_px = (1653.0, 2339.0)  # A4 at the 200 DPI the single producer renders
+    dpi = 200.0
+    region = molecule_regions(
+        [SimpleNamespace(bbox=normalized, score=0.9)],
+        doc_id=DOC,
+        page=1,
+        page_size_px=page_px,
+        dpi=dpi,
+    )[0]
+    bbox_pdf = normalized_box_to_pdf(normalized, page_size_px=page_px, dpi=dpi)
+    assert tuple(region["bbox_pdf"]) == bbox_pdf
+
+    paragraph = {
+        "region_id": "p1",
+        "kind": "text",
+        "type": "text",
+        "bbox": [10.0, 700.0, 500.0, 800.0],
+        "reading_order": 0,
+        "text": "所述Rb为[MOL:0]其中",
+    }
+    extracted = ExtractedDocument(
+        raw_text="x",
+        page_count=1,
+        pages=[
+            PageContent(
+                page_num=1,
+                text="x",
+                regions=[
+                    paragraph,
+                    {
+                        "region_id": region["region_id"],
+                        "kind": "molecule",
+                        "type": "molecule",
+                        "bbox": list(bbox_pdf),
+                        "reading_order": 1,
+                        "text": "",
+                    },
+                ],
+            )
+        ],
+    )
+    candidate = _candidate()
+    candidate.detections[0] = replace(candidate.detections[0], bbox=bbox_pdf)
+
+    evidence = mint_evidence(
+        extracted,
+        [PageFrame(page=1, width=595.0, height=842.0)],
+        [_result(candidate)],
+        doc_id=DOC,
+        library_root=tmp_path,
+    )
+
+    molecules = [item for item in evidence if item.kind == "molecule"]
+    assert len(molecules) == 1, "one drawing, one row"
+    assert molecules[0].raw_text, "the row a token resolves to carries the structure"
+
+    tokens = [span for spans in evidence_tokens(evidence).values() for span in spans]
+    assert [span.token for span in tokens] == ["[MOL:0]"]
+    assert tokens[0].molecule == molecules[0].evidence_id

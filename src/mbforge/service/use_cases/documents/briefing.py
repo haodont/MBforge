@@ -4,8 +4,9 @@ A resumed or fresh agent session otherwise re-discovers its context one tool
 call at a time (documents, then runs, then the review queue, then the worker).
 This aggregates the durable server state into a single read so the agent starts
 grounded. It deliberately does NOT carry the agent's active goal — that is
-session state the CLI owns, not a server fact — and it stores nothing: every
-field is projected from the same stores the individual capabilities read.
+session state the agent session owns, not a server fact — and it stores
+nothing: every field is projected from the same stores the individual
+capabilities read.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ import asyncio
 from typing import Any
 
 from mbforge.service.ports import get_repositories
-from mbforge.service.use_cases.documents.document_refs import short_doc_id
 from mbforge.service.use_cases.pipeline import ingest
 from mbforge.service.use_cases.review_queue import stats_summary
 
@@ -51,11 +51,8 @@ async def library_briefing(library_root: str, doc_id: str = "") -> dict[str, Any
         },
         "active_runs": [
             {
-                "run_id": str(row["run_id"]),
-                "doc_id": row.get("doc_id"),
-                "short_id": (
-                    short_doc_id(str(row["doc_id"])) if row.get("doc_id") else None
-                ),
+                "doc_id": str(row["doc_id"]),
+                "job_id": str(row["job_id"]),
                 "status": str(row.get("status") or "unknown"),
                 "stages": [
                     f"{node.get('stage')}={node.get('status')}"

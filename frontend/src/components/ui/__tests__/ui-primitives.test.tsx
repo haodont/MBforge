@@ -1,7 +1,7 @@
 /**
  * Shared UI primitive contracts (src/components/ui):
  * Chip, Button, Card, EmptyState, ErrorState, LoadingState, Panel,
- * Tabs + TabPanel, ConfirmDialog, Menu.
+ * Tabs + TabPanel, Menu.
  *
  * One test per component contract: selection/collapse/ARIA state machines,
  * click dispatch and disabled/loading guards. Pure prop forwarding
@@ -18,7 +18,6 @@ import { LoadingState } from '../LoadingState'
 import { Panel } from '../Panel'
 import Tabs, { TabPanel } from '../Tabs'
 import type { TabItem } from '../Tabs'
-import ConfirmDialog from '../ConfirmDialog'
 import Menu from '../Menu'
 
 const defaultItems: TabItem[] = [
@@ -210,27 +209,6 @@ describe('TabPanel', () => {
     render(<TabPanel activeKey="tab2" tabKey="tab1" forceMount><span>Hidden</span></TabPanel>)
     expect(screen.getByText('Hidden')).toBeInTheDocument()
     expect(screen.getByRole('tabpanel')).toBeInTheDocument()
-  })
-})
-
-describe('ConfirmDialog', () => {
-  it('renders when open, fires onConfirm, and blocks confirm while loading', () => {
-    const onConfirm = vi.fn()
-    const onCancel = vi.fn()
-    const { rerender } = render(
-      <ConfirmDialog open title="Delete doc" message="Really?" confirmLabel="Delete" onConfirm={onConfirm} onCancel={onCancel} />,
-    )
-    expect(screen.getByText('Delete doc')).toBeInTheDocument()
-    expect(screen.getByText('Really?')).toBeInTheDocument()
-    fireEvent.click(screen.getByRole('button', { name: 'Delete' }))
-    expect(onConfirm).toHaveBeenCalledOnce()
-    expect(onCancel).not.toHaveBeenCalled()
-
-    rerender(<ConfirmDialog open={false} title="Hidden" onConfirm={onConfirm} onCancel={onCancel} />)
-    expect(screen.queryByText('Hidden')).not.toBeInTheDocument()
-
-    rerender(<ConfirmDialog open title="Busy" confirmLabel="Delete" loading onConfirm={onConfirm} onCancel={onCancel} />)
-    expect(screen.getByRole('button', { name: 'Delete' })).toBeDisabled()
   })
 })
 

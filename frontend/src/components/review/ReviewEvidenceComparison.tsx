@@ -17,7 +17,7 @@ const imageStyle: React.CSSProperties = {
   objectFit: 'contain',
   border: '1px solid var(--border)',
   borderRadius: 6,
-  background: '#fff',
+  background: 'var(--media-paper)',
 }
 
 const unavailableStyle: React.CSSProperties = {

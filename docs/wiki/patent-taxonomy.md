@@ -14,7 +14,7 @@ the scanned path:
 render (layout 144 DPI, structure crops 200 DPI)
   → Hiro-Layout regions
   → RapidOCR text
-  → SLANet table structure
+  → OpenCV table grid or OCR line rows
   → MolDet structure boxes
   → MolParser SMILES / E-SMILES
 ```
@@ -105,8 +105,8 @@ Never truncate the key when comparing isotope identity. The gold set compares ca
 
 Two distinctions matter:
 
-1. `foundation/file_scanner.py::SUPPORTED_EXTS` (`.pdf`, `.md`, `.txt`, `.sdf`,
-   `.mol`, `.mol2`, `.pdb`, `.smi`) is the **file browser** vocabulary. It is not
+1. The historical file-browser vocabulary (`.pdf`, `.md`, `.txt`, `.sdf`,
+   `.mol`, `.mol2`, `.pdb`, `.smi`) is not
    the Extract producer vocabulary. Extract's page producer is PDF-only
    (`page_renderer.py` opens the file with PyMuPDF); a non-PDF import has no page
    producer today.
@@ -153,7 +153,7 @@ Each row is a gold-set stratum and the design that applies to it.
 | Stratum | Default producer | Anchor extraction | Structure path | Relation types | Verification | Abstain when |
 |---|---|---|---|---|---|---|
 | CN scanned, example-per-compound | Render + Hiro + RapidOCR | `实施例N` headings, `化合物N` labels, `[0143]` markers | MolDet + MolParser | `exemplified_by`, `designated_as` | MS mass ±0.6 Da; label sequence; geometry | Label ambiguous; crop clipped; no structure |
-| CN scanned, table SAR | Render + SLANet + OCR | Header key space, row label, merged-cell span | Structure column OCR or label ↔ structure | `reported_as` | Every cell attributed; header/legend consistency | Any cell unparsed; rotated header |
+| CN scanned, table SAR | Render + OpenCV rules / OCR rows | Header key space, row label, merged-cell span | Structure column OCR or label ↔ structure | `reported_as` | Every cell attributed; header/legend consistency | Any cell unparsed; rotated header |
 | US/WO scanned, lettered examples | Render + Hiro + OCR | `Example 1`, `Example A`, assay headings | MolDet + MolParser | `exemplified_by`, `reported_as` | Distinguish assay letter from compound number; MS mass | Lettered example is an assay, not a compound |
 | WO/EP Markush | Render + Hiro + OCR + scaffold detection | Claims, generic formula, variable table | Scaffold E-SMILES + variable table | `member_of_genus`, `claim_scope` | Variable definitions complete; no enumeration | Variable table missing; scaffold not recognized |
 | JP scanned/native CJK | Native text or OCR + CJK normalization | `【実施例】`, `実施例N` | MolDet + MolParser | `exemplified_by` | Glyph normalization; MS mass | Glyph-damaged value; no section |

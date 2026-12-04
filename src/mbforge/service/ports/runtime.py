@@ -9,9 +9,11 @@ stay ``Any``.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
+
+if TYPE_CHECKING:
+    from .inference import InferencePort
 
 
 class ResourceManagerCapability(Protocol):
@@ -62,18 +64,14 @@ class HiroLayoutCapability(Protocol):
     def detect_regions(self, image: Any, detector: Any, *, threshold: float) -> Any: ...
 
 
-class TableSlanetCapability(Protocol):
-    def predict_table(
-        self, crop: Any, *, molecule_cells: Sequence[Mapping[str, Any]] = ()
-    ) -> Any: ...
-
-
 class OcrCropLabelsCapability(Protocol):
     def extract_label_reads(self, image: Any) -> Any: ...
 
 
 class OcrPageTextCapability(Protocol):
-    def read_text_in_boxes(self, image: Any, boxes: Any) -> Any: ...
+    def read_text_in_boxes(
+        self, image: Any, boxes: Any, *, molecule_spans: Any = ()
+    ) -> Any: ...
 
 
 class OcrLabelReaderCapability(Protocol):
@@ -90,13 +88,15 @@ class RuntimeProvider:
     molparser: MolparserCapability
     moldet: MoldetCapability
     hiro_layout: HiroLayoutCapability
-    table_slanet: TableSlanetCapability
     ocr_crop_labels: OcrCropLabelsCapability
     ocr_label_reader: OcrLabelReaderCapability
     ocr_page_text: OcrPageTextCapability
     process: Any
     ingest_queue: Any
     ingest_worker: Any
+    #: Process-wide inference facade; optional so existing constructors and
+    #: test doubles keep working. Defaults to ``None`` (no facade installed).
+    inference: InferencePort | None = None
 
 
 _provider: RuntimeProvider | None = None

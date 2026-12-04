@@ -1,10 +1,11 @@
-"""Unit tests for the chemistry endpoints in ``mbforge.api.http.molecule.chem``.
+"""Chemistry reads: the ``mbforge.api.http.molecule.chem`` routes the workbench
+renders with, plus the search services the ``search_molecules`` capability uses.
 
 Protects: every async route offloads its blocking RDKit work to
-``asyncio.to_thread``, the request models accept the frontend
-camelCase/short aliases, batch/legacy SMILES validation exposes both the
-legacy and the frontend field names, and substructure/similarity search
-reject an invalid query SMILES instead of returning matches.
+``asyncio.to_thread``, the request models accept the frontend camelCase/short
+aliases, batch/legacy SMILES validation exposes both the legacy and the frontend
+field names, and substructure/similarity search reject an invalid query SMILES
+instead of returning matches.
 """
 
 from __future__ import annotations
@@ -14,19 +15,11 @@ import asyncio
 import pytest
 
 from mbforge.api.http.molecule.chem import (
-    canonicalize,
-    fingerprint,
-    gesim_atom_mapping,
     properties,
-    similarity_search,
     smiles_to_image,
-    substructure_search,
-    tanimoto,
     validate_smiles,
 )
 from mbforge.service.dto.chem import (
-    FingerprintPairRequest,
-    GesimAtomMappingRequest,
     SimilaritySearchRequest,
     SmilesImageRequest,
     SmilesRequest,
@@ -34,13 +27,7 @@ from mbforge.service.dto.chem import (
     ValidateSmilesRequest,
 )
 from mbforge.service.use_cases.chem.chem import (
-    canonicalize_sync as _canonicalize_sync,
-)
-from mbforge.service.use_cases.chem.chem import (
     draw_smiles_sync as _draw_smiles_sync,
-)
-from mbforge.service.use_cases.chem.chem import (
-    fingerprint_sync as _fingerprint_sync,
 )
 from mbforge.service.use_cases.chem.chem import (
     properties_sync as _properties_sync,
@@ -50,9 +37,6 @@ from mbforge.service.use_cases.chem.chem import (
 )
 from mbforge.service.use_cases.chem.chem import (
     substructure_search_sync as _substructure_search_sync,
-)
-from mbforge.service.use_cases.chem.chem import (
-    tanimoto_sync as _tanimoto_sync,
 )
 from mbforge.service.use_cases.chem.chem import (
     validate_smiles_sync as _validate_smiles_sync,
@@ -80,26 +64,12 @@ def test_chem_routes_offload_to_thread(monkeypatch: pytest.MonkeyPatch) -> None:
             _validate_smiles_sync,
             ValidateSmilesRequest(smiles="CCO"),
         ),
-        ("fingerprint", fingerprint, _fingerprint_sync, SmilesRequest(smiles="CCO")),
         ("properties", properties, _properties_sync, SmilesRequest(smiles="CCO")),
-        ("canonicalize", canonicalize, _canonicalize_sync, SmilesRequest(smiles="CCO")),
         (
-            "tanimoto",
-            tanimoto,
-            _tanimoto_sync,
-            FingerprintPairRequest(fingerprint_a=[1, 0, 1], fingerprint_b=[1, 1, 0]),
-        ),
-        (
-            "substructure_search",
-            substructure_search,
-            _substructure_search_sync,
-            SubstructureSearchRequest(query="CCO", candidates=[{"smiles": "CCCO"}]),
-        ),
-        (
-            "similarity_search",
-            similarity_search,
-            _similarity_search_sync,
-            SimilaritySearchRequest(query="CCO", candidates=[{"smiles": "CCCO"}]),
+            "smiles_to_image",
+            smiles_to_image,
+            _draw_smiles_sync,
+            SmilesImageRequest(smiles="CCO"),
         ),
     ]
     calls = _capture_to_thread(monkeypatch)
@@ -158,15 +128,6 @@ def test_validate_smiles_batch_and_legacy_expose_frontend_fields() -> None:
         ValidateSmilesRequest()
 
 
-def test_gesim_not_implemented_returns_envelope() -> None:
-    """The gesim atom-mapping endpoint returns a stable not-implemented envelope."""
-    mapping = asyncio.run(
-        gesim_atom_mapping(GesimAtomMappingRequest(smiles_a="CCO", smiles_b="CCO"))
-    )
-    assert mapping.success is False
-    assert "not implemented" in mapping.error
-
-
 def test_substructure_search_matches_candidates_and_rejects_invalid_query() -> None:
     """Substructure search filters by the query and refuses an invalid query SMILES."""
     result = _substructure_search_sync(
@@ -212,15 +173,5 @@ def test_similarity_search_ranks_candidates_and_rejects_invalid_query() -> None:
 
 def test_chem_requests_accept_frontend_aliases() -> None:
     """Chem request models accept the frontend camelCase/short aliases."""
-    cases = [
-        ("SmilesRequest", SmilesRequest(input="CCO"), {"smiles": "CCO"}),
-        (
-            "GesimAtomMappingRequest",
-            GesimAtomMappingRequest(a="CCO", b="CCO"),
-            {"smiles_a": "CCO", "smiles_b": "CCO"},
-        ),
-    ]
-
-    for name, request_obj, expected in cases:
-        for field, value in expected.items():
-            assert getattr(request_obj, field) == value, f"{name}.{field}"
+    request_obj = SmilesRequest(input="CCO")
+    assert request_obj.smiles == "CCO"

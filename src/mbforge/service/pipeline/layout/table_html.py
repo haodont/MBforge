@@ -1,8 +1,7 @@
 """HTML table fragment → Markdown pipe table (shared by layout and activity).
 
-VLM and table-structure backends (PaddleOCR, SLANet-1M) emit HTML tables
-for scanned documents; the activity parser and the Hiro-Layout table
-recognition both normalize them to Markdown pipe tables. This module owns
+Table backends emit HTML for scanned documents; the activity parser and the
+Hiro-Layout table recognition both normalize them to Markdown pipe tables. This module owns
 that single conversion so neither side re-implements it.
 """
 

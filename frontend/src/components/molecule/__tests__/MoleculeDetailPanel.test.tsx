@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { createQueryClient } from '@/api/query/client'
@@ -43,7 +43,6 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
-import { molAdminUpdate } from '@/api/http/molecule_admin'
 import MoleculeDetailPanel from '../MoleculeDetailPanel'
 import type { MoleculeRecord } from '@/types'
 
@@ -65,26 +64,6 @@ vi.mock('@/api/http/molecule_store', () => ({
   moleculeByLocation: vi.fn().mockResolvedValue([]),
 }))
 
-vi.mock('@/api/http/molecule_admin', () => ({
-  molAdminUpdate: vi.fn().mockResolvedValue(true),
-}))
-
-vi.mock('@/hooks/useToast', () => ({
-  toast: { success: vi.fn(), error: vi.fn() },
-}))
-
-vi.mock('../MoleculeEditorDialog', () => ({
-  default: ({ onSave, originalImageUrl }: {
-    onSave: (smiles: string) => Promise<void>
-    originalImageUrl?: string | null
-  }) => (
-    <div>
-      {originalImageUrl && <img alt="editor original image" src={originalImageUrl} />}
-      <button onClick={() => void onSave('CCN')}>Save visual structure</button>
-    </div>
-  ),
-}))
-
 const molecule: MoleculeRecord = {
   mol_id: 'mol-1',
   esmiles: 'CCO',
@@ -97,7 +76,7 @@ const molecule: MoleculeRecord = {
   status: 'pending',
   properties: {},
   tags: [],
-  notes: '',
+  notes: '提取自实施例 7',
   created_at: '2026-01-01T00:00:00Z',
   evidence: [
     {
@@ -132,13 +111,13 @@ const molecule: MoleculeRecord = {
 }
 
 describe('MoleculeDetailPanel', () => {
-  function renderPanel(ui: React.ReactElement) {
+  it('lays out the evidence chain and related text above the read-only record, with no edit control', () => {
     const client = createQueryClient()
-    return render(<QueryClientProvider client={client}>{ui}</QueryClientProvider>)
-  }
-
-  it('lays out the evidence chain, structure comparison and deduplicated related text before the record fields', () => {
-    renderPanel(<MoleculeDetailPanel molecule={molecule} libraryRoot="C:/library" />)
+    render(
+      <QueryClientProvider client={client}>
+        <MoleculeDetailPanel molecule={molecule} libraryRoot="C:/library" />
+      </QueryClientProvider>,
+    )
 
     const panel = screen.getByTestId('molecule-detail-panel')
 
@@ -151,34 +130,15 @@ describe('MoleculeDetailPanel', () => {
     // Related text is deduplicated across evidence rows.
     expect(screen.getByText('相关文本')).toBeInTheDocument()
     expect(screen.getAllByText('Compound 7 inhibited the target at 12 nM.')).toHaveLength(1)
-    const notes = screen.getByText('备注').closest('label')
-    expect(panel.lastElementChild).toBe(notes)
+    expect(panel.lastElementChild).toBe(screen.getByText('备注').closest('div'))
 
-    // The evidence chain stays above the editable record fields.
+    // The evidence chain stays above the record fields.
     const panelText = panel.textContent
     expect(panelText.indexOf('证据链 · 2 处')).toBeLessThan(panelText.indexOf('名称'))
-  })
 
-  it('persists a visual structure correction without an approval step', async () => {
-    const onSaved = vi.fn()
-    renderPanel(
-      <MoleculeDetailPanel
-        molecule={molecule}
-        libraryRoot="C:/library"
-        onSaved={onSaved}
-      />,
-    )
-
-    fireEvent.click(screen.getByRole('button', { name: /编辑结构/ }))
-    expect(screen.getByAltText('editor original image')).toHaveAttribute('src', '/source-crop.png')
-    fireEvent.click(screen.getByRole('button', { name: 'Save visual structure' }))
-
-    await waitFor(() => {
-      expect(molAdminUpdate).toHaveBeenCalledWith(
-        'C:/library',
-        expect.objectContaining({ esmiles: 'CCN', status: 'corrected' }),
-      )
-    })
-    expect(onSaved).toHaveBeenCalledOnce()
+    // Corrections are CLI operations: the panel must not offer a write path.
+    expect(screen.queryByRole('button', { name: /编辑结构/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /保存/ })).toBeNull()
+    expect(screen.queryByRole('textbox')).toBeNull()
   })
 })

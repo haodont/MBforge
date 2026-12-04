@@ -94,18 +94,33 @@ def _table_cells(library_root: str | Path, doc_id: str) -> list[dict[str, Any]]:
     """
     from mbforge.service.use_cases.documents import source_evidence
 
+    stored = source_evidence.list_table_cells(library_root, doc_id)
+    by_evidence: dict[str, list[dict[str, Any]]] = {}
+    for cell in stored:
+        by_evidence.setdefault(str(cell.get("evidence_id") or ""), []).append(
+            {
+                "row": int(cell.get("row") or 0),
+                "column": int(cell.get("column") or 0),
+                "text": str(cell.get("text") or ""),
+                "confidence": cell.get("confidence"),
+                "source": str(cell.get("source") or ""),
+            }
+        )
     cells: list[dict[str, Any]] = []
     for row in source_evidence.list_evidence(library_root, doc_id, kind="tab"):
         tokens = _TABLE_TOKEN_RE.findall(str(getattr(row, "raw_text", "") or ""))
-        if not tokens:
+        evidence_id = str(getattr(row, "evidence_id", "") or "")
+        cell_reads = by_evidence.get(evidence_id) or []
+        if not tokens and not cell_reads:
             continue
-        cells.append(
-            {
-                "page": getattr(row, "page", None),
-                "evidence_id": getattr(row, "evidence_id", ""),
-                "tokens": tokens,
-            }
-        )
+        entry = {
+            "page": getattr(row, "page", None),
+            "evidence_id": evidence_id,
+            "tokens": tokens,
+        }
+        if cell_reads:
+            entry["cells"] = cell_reads
+        cells.append(entry)
     return cells
 
 
@@ -121,7 +136,7 @@ def _designation_index(
 ) -> dict[str, dict[str, Any]]:
     """Every designation the document prints, with where it was seen.
 
-    The key space is the pipeline's own (``normalize_coref_label`` for
+    The key space is the pipeline's own (``normalize_label`` for
     structures, ``reference_key`` for readings, ``label_key`` for entries), so
     the same key reaches the same slot from every surface. No global mapping is
     assumed: the index only collects what the document actually printed.

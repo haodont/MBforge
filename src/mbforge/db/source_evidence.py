@@ -22,7 +22,7 @@ import sqlite3
 from collections.abc import Sequence
 from contextlib import nullcontext
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from mbforge.db.sqlite.database import DatabaseManager
 from mbforge.foundation.logger import get_logger
@@ -86,19 +86,23 @@ def persist_source_evidence(
         if any(item.doc_id != expected_doc_id for item in items):
             raise ValueError("source evidence batch contains multiple doc_ids")
         batch_ids = {item.evidence_id for item in items}
-        existing_ids = {
-            row[0]
+        existing = {
+            row[0]: tuple(row)[1:]
             for row in active_conn.execute(
-                "SELECT evidence_id FROM source_evidence WHERE doc_id = ?",
+                "SELECT evidence_id, doc_id, page, bbox_x0, bbox_y0, bbox_x1, "
+                "bbox_y1, raw_text, kind, reading_order FROM source_evidence "
+                "WHERE doc_id = ?",
                 (expected_doc_id,),
             ).fetchall()
         }
-        stale_ids = existing_ids - batch_ids
+        stale_ids = set(existing) - batch_ids
         if stale_ids:
             raise ValueError(
                 "source evidence batch is immutable: it would drop "
                 f"{len(stale_ids)} existing id(s), e.g. {sorted(stale_ids)[:3]}"
             )
+        inserts: dict[str, tuple[Any, ...]] = {}
+        deletes: list[tuple[str]] = []
         for item in items:
             if not item.doc_id:
                 raise ValueError(f"source evidence has no doc_id: {item.evidence_id}")
@@ -119,38 +123,37 @@ def persist_source_evidence(
                 item.kind,
                 item.reading_order,
             )
-            existing = active_conn.execute(
-                "SELECT doc_id, page, bbox_x0, bbox_y0, bbox_x1, bbox_y1, "
-                "raw_text, kind, reading_order FROM source_evidence "
-                "WHERE evidence_id = ?",
-                (item.evidence_id,),
-            ).fetchone()
-            if existing is not None:
-                stored = tuple(existing)
+            stored = existing.get(item.evidence_id)
+            if stored is not None:
                 if stored == values[1:]:
                     count += 1
                     continue
-                active_conn.execute(
-                    "DELETE FROM source_evidence WHERE evidence_id = ?",
-                    (item.evidence_id,),
-                )
-                logger.info(
-                    "Refreshed source evidence %s (doc=%s page=%s kind=%s): %s",
-                    item.evidence_id,
-                    item.doc_id,
-                    item.page,
-                    item.kind,
-                    ", ".join(_changed_fields(stored, values[1:])) or "unknown",
-                )
-                refreshed += 1
-            active_conn.execute(
+                if item.evidence_id not in inserts:
+                    deletes.append((item.evidence_id,))
+                    logger.info(
+                        "Refreshed source evidence %s (doc=%s page=%s kind=%s): %s",
+                        item.evidence_id,
+                        item.doc_id,
+                        item.page,
+                        item.kind,
+                        ", ".join(_changed_fields(stored, values[1:])) or "unknown",
+                    )
+                    refreshed += 1
+            inserts[item.evidence_id] = values
+            existing[item.evidence_id] = values[1:]
+            count += 1
+        if deletes:
+            active_conn.executemany(
+                "DELETE FROM source_evidence WHERE evidence_id = ?", deletes
+            )
+        if inserts:
+            active_conn.executemany(
                 "INSERT INTO source_evidence "
                 "(evidence_id, doc_id, page, bbox_x0, bbox_y0, bbox_x1, bbox_y1, "
                 "raw_text, kind, reading_order) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                values,
+                list(inserts.values()),
             )
-            count += 1
     if refreshed:
         logger.warning(
             "Overwrote %d source evidence row(s) for %s (deleted and re-inserted "
@@ -318,7 +321,7 @@ __all__ = [
     "list_source_evidence",
     "molecule_metadata",
     "persist_source_evidence",
-    "source_evidence_at",
     "search_source_evidence",
+    "source_evidence_at",
     "update_molecule_raw_text",
 ]

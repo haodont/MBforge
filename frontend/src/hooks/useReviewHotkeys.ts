@@ -3,8 +3,6 @@ import { useEffect } from 'react'
 interface ReviewHotkeyActions {
   onNext: () => void
   onPrevious: () => void
-  onConfirm: () => void
-  onReject: () => void
 }
 
 /** Keyboard navigation for the focused review item. */
@@ -20,12 +18,6 @@ export function useReviewHotkeys(enabled: boolean, actions: ReviewHotkeyActions)
       } else if (event.key === 'k' || event.key === 'ArrowUp') {
         event.preventDefault()
         actions.onPrevious()
-      } else if (event.key === 'c') {
-        event.preventDefault()
-        actions.onConfirm()
-      } else if (event.key === 'x') {
-        event.preventDefault()
-        actions.onReject()
       }
     }
     window.addEventListener('keydown', handleKeyDown)

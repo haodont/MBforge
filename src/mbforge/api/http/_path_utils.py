@@ -7,7 +7,6 @@ attacks are rejected at a single choke point.
 
 from __future__ import annotations
 
-import re
 from pathlib import Path
 
 from mbforge.foundation.errors import MBForgeError
@@ -16,6 +15,7 @@ from mbforge.foundation.layout import (
     InvalidPathError,
     LibraryLayout,
     resolve_library_root,
+    validate_doc_id,
 )
 
 
@@ -24,9 +24,6 @@ class DocumentNotFoundError(MBForgeError):
 
     status_code = 404
     error_code = "not_found"
-
-
-_SAFE_DOC_ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
 
 
 def _ensure_inside_root(path: Path, root: Path) -> None:
@@ -40,12 +37,6 @@ def _ensure_inside_root(path: Path, root: Path) -> None:
         raise InvalidPathError(
             f"path traversal detected: {path.name} escapes {root}"
         ) from exc
-
-
-def validate_doc_id(doc_id: str) -> None:
-    """Raise ``InvalidPathError`` if ``doc_id`` is empty or contains separators."""
-    if not doc_id or not _SAFE_DOC_ID_RE.match(doc_id):
-        raise InvalidPathError(f"invalid doc_id: {doc_id!r}")
 
 
 def resolve_pdf_path(

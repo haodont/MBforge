@@ -1,53 +1,29 @@
 """Stage 2: Final Markdown generation from the SQL source evidence.
 
-The rough Markdown is an in-memory/staging intermediate. The durable
-``document.md`` is written here after Extract has persisted the SQL evidence.
+The durable ``document.md`` is written here after Extract has persisted the SQL
+evidence.
 """
-
-import os
-import tempfile
-from pathlib import Path
 
 from mbforge.foundation.layout import LibraryLayout
 from mbforge.foundation.logger import get_logger
-from mbforge.service.pipeline.markdown.esmiles_insert import _HEADING_PATTERNS
 from mbforge.service.pipeline.run.context import PipelineContext
 from mbforge.service.pipeline.stage import PipelineErrorCode, StageResult, register
 
 logger = get_logger("mbforge.service.pipeline.stages.markdown")
 
 
-def write_rough_markdown(pages: list, output_path: str) -> None:
-    """Write pages to a rough markdown with basic heading detection."""
-    lines: list[str] = []
-    for _i, page in enumerate(pages):
-        lines.append(f"<!-- PAGE {page.page_num} -->")
-        text = page.text
-
-        for para in text.split("\n"):
-            stripped = para.strip()
-            if not stripped:
-                continue
-            if _HEADING_PATTERNS.match(stripped.split(".")[0].strip()):
-                lines.append(f"## {stripped}")
-            else:
-                lines.append(stripped)
-        lines.append("")
-    Path(output_path).write_text("\n".join(lines), encoding="utf-8")
-
-
 @register(after="extract")
 class MarkdownStage:
     name = "markdown"
+    needs_pages = True
 
     def execute(self, ctx: PipelineContext) -> StageResult:
-        """Build the temporary rough form and publish final Markdown.
+        """Publish the final Markdown from the SQL evidence.
 
         Reads:
             SQL-backed source evidence for ``ctx.doc_id``
 
         Writes:
-            ctx.rough_md_path: Path
             ``storage/{doc_id}/document.md``
         """
         from mbforge.service.pipeline.artifacts.hydration import (
@@ -78,17 +54,21 @@ class MarkdownStage:
                 recoverable=False,
             )
 
-        logger.info("Writing temporary rough markdown for %s", ctx.doc_id)
-        _fd, _temp_str = tempfile.mkstemp(suffix=".md")
-        os.close(_fd)
-        ctx.rough_md_path = Path(_temp_str)
+        logger.info("Writing markdown for %s", ctx.doc_id)
         layout = LibraryLayout(ctx.library_root)
-        write_rough_markdown(ctx.extracted.pages, str(ctx.rough_md_path))
 
+        from mbforge.service.pipeline.artifacts.evidence_join import (
+            page_frames_from_pdf,
+        )
         from mbforge.service.pipeline.markdown.esmiles_insert import (
             insert_esmiles_blocks,
         )
 
+        try:
+            page_frames = page_frames_from_pdf(ctx.pdf_path)
+        except Exception as exc:  # noqa: BLE001 - stitching is a display projection
+            logger.warning("Page frames unavailable for table stitching: %s", exc)
+            page_frames = None
         document_md_path = layout.document_md(ctx.doc_id)
         insert_esmiles_blocks(
             ctx.document_evidence,
@@ -97,6 +77,7 @@ class MarkdownStage:
             pages=ctx.extracted.pages,
             doc_id=ctx.doc_id,
             title=ctx.doc_id,
+            page_frames=page_frames,
         )
         ctx.document_md_path = document_md_path
 
@@ -106,7 +87,6 @@ class MarkdownStage:
             message=f"Generated Markdown with {len(ctx.extracted.pages)} pages",
             context={
                 "page_count": len(ctx.extracted.pages),
-                "rough_md_path": str(ctx.rough_md_path),
                 "markdown_path": str(document_md_path),
             },
         )

@@ -13,7 +13,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, Request
 from fastapi.responses import PlainTextResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from mbforge.foundation.capability_token import (
     capability_token_path,
@@ -42,6 +42,10 @@ class CapabilityManifest(BaseModel):
     success: bool = True
     capabilities: list[CapabilityInfo]
     token_path: str
+    started_at: float = Field(
+        default=0.0,
+        description="Backend process start time (Unix seconds), used for freshness.",
+    )
 
 
 class CapabilityResponse(BaseModel):
@@ -97,9 +101,10 @@ def _guide(token_path: str) -> str:
 
 
 @router.get("", response_model=CapabilityManifest)
-async def capability_manifest() -> CapabilityManifest:
+async def capability_manifest(request: Request) -> CapabilityManifest:
     root = str(resolve_library_root(None))
     return CapabilityManifest(
+        started_at=float(getattr(request.app.state, "started_at", 0.0)),
         capabilities=[
             CapabilityInfo(
                 name=capability.name,

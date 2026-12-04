@@ -29,7 +29,7 @@
   width: min(100%, 820px);
   aspect-ratio: 0.707;
   background: var(--bg-surface);
-  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.15);
+  box-shadow: var(--shadow-md);
 }
 
 .pdf-continuous-page__placeholder  {

@@ -291,10 +291,8 @@ def mint_evidence(
 
     for page in extracted.pages:
         frame = frame_by_page[page.page_num]
-        # A page carrying typed regions came from the local layout producer:
-        # those regions are the authoritative layout (they keep the detector's
-        # own ``kind``), and the derived text_spans/figure_bboxes are only a
-        # legacy view for the markdown stage. Minting both would duplicate rows.
+        # Typed layout regions are the authoritative layout: they keep the
+        # detector's own ``kind``, so each region mints exactly one row.
         for region in page.regions:
             add(_region_evidence(region, doc_id, page.page_num, frame))
 

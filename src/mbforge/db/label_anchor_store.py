@@ -8,6 +8,14 @@ document's whole anchor set and page geometry in one transaction: delete by
 ``doc_id``, then insert the new batch. ``anchor_id`` is content-derived
 (``stable_id("anchor", doc, evidence, label_key, occurrence)``), so an unchanged
 re-extract reproduces identical ids.
+
+Document deletion
+-----------------
+A re-extract only ever touches the document it is re-extracting, so the three
+ADR 0001 tables kept rows for a document that no longer existed. Document
+deletion therefore calls :func:`delete_document_index`, which removes the whole
+document-scoped set (anchors, page geometry and the relation pairs that resolve
+them) so no row can outlive the ``documents`` row it points at.
 """
 
 from __future__ import annotations
@@ -83,6 +91,24 @@ def persist_label_anchors(
     return len(items)
 
 
+def delete_document_index(library_root: str | Path, doc_id: str) -> int:
+    """Remove one document's anchor index, page geometry and relation pairs.
+
+    Called by document deletion, where there is no replacement batch: unlike
+    :func:`persist_label_anchors` this leaves nothing behind. ``relation_pair``
+    rows resolve the anchors, so they go first — a pair whose anchor is gone
+    would cite a designation slot that no longer exists. Returns the number of
+    anchor rows removed.
+    """
+    db = DatabaseManager.get(str(library_root))
+    db.initialize()
+    with db.connection() as conn:
+        conn.execute("DELETE FROM relation_pair WHERE doc_id = ?", (doc_id,))
+        cursor = conn.execute("DELETE FROM label_anchor WHERE doc_id = ?", (doc_id,))
+        conn.execute("DELETE FROM page_geometry WHERE doc_id = ?", (doc_id,))
+        return int(cursor.rowcount or 0)
+
+
 def anchor_coverage(
     library_root: str | Path, doc_id: str | None = None
 ) -> dict[str, object]:
@@ -133,4 +159,4 @@ def anchor_coverage(
         }
 
 
-__all__ = ["anchor_coverage", "persist_label_anchors"]
+__all__ = ["anchor_coverage", "delete_document_index", "persist_label_anchors"]

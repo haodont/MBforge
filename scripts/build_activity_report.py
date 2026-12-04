@@ -3,7 +3,7 @@
 
 Inputs (all produced by the classification/grouping scripts):
   * logical_tables.jsonl  — logical tables with class / fragments / structure count
-  * all_classes.jsonl     — fragment-level classifier output (SLANet Markdown for candidates)
+  * all_classes.jsonl     — fragment-level classifier output (Table Markdown for candidates)
   * table-crops dataset    — the crop PNGs
 
 The report embeds downscaled JPEG thumbnails (written next to the HTML) so it
@@ -140,7 +140,7 @@ def main() -> None:
             f"结构 {row['structure_count']} · fragments {len(row['fragments'])}"
             f"（{html.escape(fragment_pages)}）</div>",
             f'<div class="sub">metrics: {html.escape(metrics)} | pk: {html.escape(pk)}'
-            f" | SLANet 复核: {html.escape(read_class or '—')}"
+            f" | 表格复核: {html.escape(read_class or '—')}"
             f" | fragment classes: {html.escape(classes_in_group or '—')}</div>",
         ]
         if has_thumb:
@@ -152,7 +152,7 @@ def main() -> None:
             card.append('<div class="missing">crop missing</div>')
         if markdown:
             card.append(
-                f"<details><summary>SLANet Markdown</summary><pre>{html.escape(markdown[:4000])}</pre></details>"
+                f"<details><summary>Table Markdown</summary><pre>{html.escape(markdown[:4000])}</pre></details>"
             )
         card.append("</article>")
         cards.append("\n".join(card))

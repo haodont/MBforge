@@ -10,7 +10,6 @@
 
 from __future__ import annotations
 
-import contextlib
 from typing import TYPE_CHECKING
 
 from mbforge.foundation.logger import get_logger
@@ -42,14 +41,6 @@ class Finalizer:
         the node done and publishes only once every node of the run is done.
         """
         ctx = self.ctx
-        # ``rough_md_path`` is a staging temp for the Markdown stage; drop it
-        # once the stage returns (the canonical artifact is already written).
-        for temp_path in (ctx.rough_md_path,):
-            if temp_path is None:
-                continue
-            with contextlib.suppress(Exception):
-                temp_path.unlink(missing_ok=True)
-
         ctx.duration_ms = self.run.elapsed_ms()
         timing_summary = " | ".join(
             f"{k}={v}ms" for k, v in self.run.stage_timings.items()

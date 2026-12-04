@@ -1,27 +1,17 @@
-"""Stage checkpoint management for stage-by-stage pipeline execution.
+"""Stage summary files for pipeline observability and report assembly.
 
-Each pipeline stage writes a lightweight summary file into the document's
-staging directory (``storage/{doc_id}/.staging/``). These summaries serve two
-purposes:
+Each pipeline stage writes a small ``_stage_<name>.json`` summary into the
+document's staging directory (``storage/{doc_id}/.staging/``). The summaries
+are reconciled into the published ``report.json`` when a document generation
+finishes; they are not a resume mechanism — the queue owns which stages run.
 
-1. **Observability** — every completed stage leaves a readable JSON
-   artifact that can be inspected without parsing the full pipeline log.
-2. **Restart** — when a pipeline is retried after failure, the runner
-   reads the summaries to determine which stages already succeeded and
-   skips them, continuing from the first incomplete stage.
-
-The queue row's ``stage`` column tracks the *last completed* stage name.
-On retry the column is NOT reset, so the runner can pick up where it
-left off without re-running expensive stages (e.g. OCR extraction).
+Staging is per document, not per run: the enqueue path clears it when a new
+generation starts, so a summary always describes the current attempt's work.
 """
 
 from __future__ import annotations
 
 import json
-import os
-import shutil
-import tempfile
-import threading
 from pathlib import Path
 from typing import Any
 
@@ -36,8 +26,8 @@ logger = get_logger("mbforge.service.pipeline.run.checkpoint")
 # Canonical execution order, DERIVED from the stage registry
 # (mbforge.service.pipeline.stage).
 # Importing the stage package here guarantees the registry is populated
-# for every consumer of STAGE_ORDER (queue facade validation, checkpoint
-# readers, tests) even when the runner has not been imported yet.
+# for every consumer of STAGE_ORDER (queue facade validation, summary readers,
+# tests) even when the runner has not been imported yet.
 # Registry order is the current execution order. Summary walks and next-stage
 # decisions use ``effective_stage_names()`` so one composition controls both.
 STAGE_ORDER: list[str] = _REGISTRY_ORDER
@@ -45,110 +35,6 @@ STAGE_ORDER: list[str] = _REGISTRY_ORDER
 # Filename prefix for per-stage summary files inside the staging dir.
 _SUMMARY_PREFIX = "_stage_"
 _SUMMARY_SUFFIX = ".json"
-_RUN_FILE = "_run.json"
-_RUN_SCHEMA_VERSION = 2
-INCOMPATIBLE_CHECKPOINT = "INCOMPATIBLE_CHECKPOINT"
-_RUN_CHECKPOINT_LOCK = threading.Lock()
-
-
-def run_checkpoint_path(staging_dir: Path | None) -> Path | None:
-    """Return the durable run checkpoint path, or ``None`` without staging."""
-    return staging_dir / _RUN_FILE if staging_dir is not None else None
-
-
-def load_run_checkpoint(staging_dir: Path | None) -> dict[str, Any] | None:
-    path = run_checkpoint_path(staging_dir)
-    if path is None or not path.is_file():
-        return None
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except (json.JSONDecodeError, OSError) as exc:
-        raise RuntimeError(
-            f"{INCOMPATIBLE_CHECKPOINT}: unreadable run checkpoint"
-        ) from exc
-    if (
-        not isinstance(data, dict)
-        or data.get("schema_version") != _RUN_SCHEMA_VERSION
-        or not isinstance(data.get("run_id"), str)
-        or not data["run_id"]
-    ):
-        raise RuntimeError(f"{INCOMPATIBLE_CHECKPOINT}: invalid run checkpoint")
-    return data
-
-
-def _write_run_checkpoint(path: Path, data: dict[str, Any]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, delete=False
-    ) as handle:
-        json.dump(data, handle, ensure_ascii=False, indent=2)
-        handle.flush()
-        os.fsync(handle.fileno())
-        temporary = Path(handle.name)
-    try:
-        os.replace(temporary, path)
-    finally:
-        temporary.unlink(missing_ok=True)
-
-
-def _record_run_stage(
-    staging_dir: Path | None, stage_name: str, status: str, run_id: str | None = None
-) -> None:
-    # ponytail: one process-wide lock is enough for the fixed stage set;
-    # use a file lock only if multiple runner processes ever share a checkpoint.
-    with _RUN_CHECKPOINT_LOCK:
-        data = load_run_checkpoint(staging_dir)
-        if data is None:
-            return
-        entry: dict[str, str] = {"status": status}
-        if run_id:
-            entry["run_id"] = run_id
-        data.setdefault("stages", {})[stage_name] = entry
-        path = run_checkpoint_path(staging_dir)
-        assert path is not None
-        _write_run_checkpoint(path, data)
-
-
-def ensure_attempt_run(staging_dir: Path | None, run_id: str) -> None:
-    """Bind the staging checkpoint to one ingestion attempt's *run_id*.
-
-    Every queue node of an attempt shares a single run ID (minted once at
-    enqueue), so — unlike the previous per-invocation rotation — the
-    checkpoint is bound once and reused by every node. A checkpoint holding a
-    *different* run ID means a new ingestion attempt: stale staging is
-    discarded so a previous attempt's artifacts cannot leak into this run. A
-    retry keeps the same run ID and therefore reuses the surviving staging
-    checkpoint.
-    """
-    if staging_dir is None:
-        return
-    with _RUN_CHECKPOINT_LOCK:
-        existing: dict[str, Any] | None = None
-        try:
-            existing = load_run_checkpoint(staging_dir)
-        except RuntimeError:
-            existing = None
-        if existing is not None and existing.get("run_id") == run_id:
-            return
-        if existing is not None or (
-            staging_dir.is_dir() and any(staging_dir.iterdir())
-        ):
-            logger.warning(
-                "Discarding stale staging for new run %s: %s", run_id, staging_dir
-            )
-            shutil.rmtree(staging_dir)
-        path = run_checkpoint_path(staging_dir)
-        assert path is not None
-        _write_run_checkpoint(
-            path,
-            {
-                "schema_version": _RUN_SCHEMA_VERSION,
-                "run_id": run_id,
-                "stages": {
-                    name: {"status": "pending"} for name in effective_stage_names()
-                },
-            },
-        )
 
 
 def summary_path(staging_dir: Path | None, stage_name: str) -> Path | None:
@@ -167,15 +53,13 @@ def save_stage_summary(
     message: str = "",
     context: dict[str, Any] | None = None,
     error_code: str | None = None,
-    run_id: str | None = None,
 ) -> None:
     """Write a stage summary JSON file into the staging directory.
 
-    The summary is a small, human-readable record of what the stage
-    produced.  It is intentionally separate from the heavy artifacts
-    (extracted text, molecule candidates) — those live in their own
-    canonical locations; the summary only captures metadata and stats.
-    ``run_id`` records the run ID of the stage invocation that wrote it.
+    The summary is a small, human-readable record of what the stage produced.
+    It is intentionally separate from the heavy artifacts (extracted text,
+    molecule candidates) — those live in their own canonical locations; the
+    summary only captures metadata and stats.
     """
     path = summary_path(staging_dir, stage_name)
     if path is None:
@@ -187,14 +71,11 @@ def save_stage_summary(
         "elapsed_ms": elapsed_ms,
         "message": message,
     }
-    if run_id:
-        payload["run_id"] = run_id
     if error_code:
         payload["error_code"] = error_code
     if context:
         payload["context"] = context
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-    _record_run_stage(staging_dir, stage_name, status, run_id)
     logger.debug("Stage summary saved: %s (%s)", path, status)
 
 
@@ -206,10 +87,11 @@ def load_stage_summary(
     if path is None or not path.is_file():
         return None
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        loaded = json.loads(path.read_text(encoding="utf-8"))
     except (json.JSONDecodeError, OSError) as exc:
         logger.warning("Failed to load stage summary %s: %s", path, exc)
         return None
+    return loaded if isinstance(loaded, dict) else None
 
 
 def collect_all_summaries(
@@ -228,8 +110,8 @@ def _load_published_report(library_root: str | Path, doc_id: str) -> dict[str, A
     """Load the current ``report.json`` as a base, or ``{}``.
 
     Decoupled runs publish one stage subset at a time (import → Extract +
-    Markdown, then a Patent-only run), and each promotion discards staging, so
-    the new run's summaries only cover its own stages. Merging onto the
+    Markdown, then a Patent-only run), and each new generation clears staging,
+    so the new summaries only cover their own stages. Merging onto the
     published report keeps earlier stages' metadata instead of resetting it.
     """
     path = LibraryLayout(library_root).report_json(doc_id)
@@ -254,9 +136,9 @@ def merge_report(
     The report is the authoritative ``report.json`` content.
     It consolidates per-stage timing, status, and statistics into one
     JSON-serializable dict that the caller writes to
-    ``storage/{doc_id}/report.json``. The previously published
-    report is the base, so a run that schedules only some stages (e.g. a
-    Patent-only analysis) preserves the other stages' entries and metadata.
+    ``storage/{doc_id}/report.json``. The previously published report is the
+    base, so an attempt that schedules only some stages (e.g. a Patent-only
+    analysis) preserves the other stages' entries and metadata.
     """
 
     base = _load_published_report(library_root, doc_id)
@@ -279,7 +161,8 @@ def merge_report(
     )
 
     # The current endpoint is Patent; the report keeps its stats and falls
-    # back to the previously published values when this run did not run Patent.
+    # back to the previously published values when this attempt did not run
+    # Patent.
     endpoint_ctx = summaries.get("patent", {}).get("context") or {}
     extract_ctx = summaries.get("extract", {}).get("context") or {}
 

@@ -110,9 +110,9 @@ def scan_table_evidence(
         page_num=item.page,
         legend=legend,
     )
-    if records and not _is_activity_table(table_text):
+    if records and not _is_activity_table(table_text, legend):
         records = []
-    if records and not _simple_activity_table_is_complete(table_text, records):
+    if records and not _simple_activity_table_is_complete(table_text, records, legend):
         return TableScan(
             refusal_code="complex_activity_table",
             refusal_message="activity table contains unparsed cells",
@@ -122,7 +122,7 @@ def scan_table_evidence(
         return TableScan(
             records=records,
             last_activity=(item.page, item.evidence_id, table_text),
-            gap_counts=_table_cell_gaps(table_text),
+            gap_counts=_table_cell_gaps(table_text, legend),
         )
 
     if _may_inherit(item.page, previous) and previous is not None:
@@ -217,7 +217,7 @@ def parse_continuation(
     records = _parse_simple_activity_table(
         combined, table_idx=table_idx, page_num=page_num, legend=legend
     )
-    if not records or not _simple_activity_table_is_complete(combined, records):
+    if not records or not _simple_activity_table_is_complete(combined, records, legend):
         return []
     return records
 

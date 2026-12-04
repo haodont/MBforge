@@ -21,7 +21,6 @@ from mbforge.service.capabilities.registry import (
     doc_id_field,
     register,
 )
-from mbforge.service.use_cases.documents.document_refs import short_doc_id
 from mbforge.service.use_cases.documents.library import LibraryStore
 from mbforge.service.use_cases.documents.structure_verification import (
     verify_structures as verify_structures_use_case,
@@ -112,7 +111,6 @@ class VerificationSummary(BaseModel):
 
 class VerifyStructuresOutput(BaseModel):
     doc_id: str
-    short_id: str
     summary: VerificationSummary
     items: list[VerifiedStructure]
 
@@ -162,7 +160,6 @@ async def verify_structures(
     return CapabilityResult(
         data=VerifyStructuresOutput(
             doc_id=report["doc_id"],
-            short_id=short_doc_id(report["doc_id"]),
             summary=VerificationSummary(**report["summary"]),
             items=[
                 VerifiedStructure(
@@ -186,7 +183,8 @@ register(
             "(salt-stripped parent), the printed designation it carries, the "
             "compound entry that owns it, and the printed MS line that "
             "designation owns with the mass delta and a match/mismatch verdict "
-            "at the patent's own 0.6 Da tolerance. Read-only and deterministic: "
+            "at the configured mass tolerance (patent_rules.mass_tolerance_da, "
+            "default 0.6 Da). Read-only and deterministic: "
             "a delta is evidence for a human, never a correction. Use "
             "list_evidence for the raw rows and inspect_visual/molecule_image "
             "to look at the drawing."

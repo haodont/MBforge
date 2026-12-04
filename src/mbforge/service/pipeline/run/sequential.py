@@ -1,6 +1,6 @@
-"""StageRunner — executes exactly one stage (one queue node).
+"""StageRunner — executes one stage of a job.
 
-The execution DAG lives in the queue (``ingest_stage_deps``): each node is
+A job executes its stage suffix in order: each stage is
 admitted independently by :mod:`mbforge.server.ingest.worker` and calls the
 runner with a single stage name. This module runs that stage, journals its
 running/success/error summary, and returns the completed stage name.
@@ -85,7 +85,6 @@ class StageRunner:
                     message=result.message,
                     context=result.context,
                     error_code=result.error_code,
-                    run_id=self.run.run_id,
                 )
                 # The stage's own error summary (with its error_code) is the
                 # authoritative record; the handler below must not clobber it.
@@ -99,7 +98,6 @@ class StageRunner:
                 elapsed_ms=result.elapsed_ms,
                 message=result.message,
                 context=result.context,
-                run_id=self.run.run_id,
             )
             return stage_name
         except TaskCancelledError:
@@ -117,7 +115,6 @@ class StageRunner:
                     stage_name,
                     status="error",
                     message=str(exc),
-                    run_id=self.run.run_id,
                 )
             self.sink.emit(stage_name, f"Exception: {exc}", error=str(exc))
             raise

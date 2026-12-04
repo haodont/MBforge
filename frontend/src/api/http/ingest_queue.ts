@@ -1,15 +1,30 @@
 /** Ingest queue — 文档处理队列操作 via HTTP. */
 
 import { httpPost, httpGet, invokeWithError, apiUrl } from './_utils'
-import type { ReadinessModelGate } from './readiness'
 import { ErrorCode } from '@/utils/errors'
 import { logger } from '@/utils/logger'
+
+/** A required model that is blocking ingest queue claiming. */
+export interface ReadinessBlockingModel {
+  id: string
+  name: string
+  status: string
+  error: string | null
+}
+
+/** Whether the ingest queue may claim documents, and why not. */
+export interface ReadinessModelGate {
+  ready: boolean
+  required: string[]
+  missing: ReadinessBlockingModel[]
+  reason: string | null
+}
 
 export type IngestStageStatus = 'pending' | 'running' | 'success' | 'error'
 
 export interface IngestTask {
   id: string
-  run_id: string
+  job_id: string
   file_path: string
   doc_id: string
   status: 'pending' | 'processing' | 'done' | 'failed' | 'cancelled'
@@ -91,7 +106,7 @@ export interface IngestEventHandlers {
 }
 
 /**
- * Subscribe to real-time pipeline events for a single run via SSE.
+ * Subscribe to real-time pipeline events for one document generation via SSE.
  *
  * The SSE event name is the level (error/warning/info). The returned `close()`
  * must be called on unmount to release the EventSource. On `onerror` we do not
@@ -99,10 +114,13 @@ export interface IngestEventHandlers {
  */
 export function subscribeIngestEvents(
   libraryRoot: string,
-  runId: string,
+  docId: string,
+  jobId: string,
   handlers: IngestEventHandlers,
 ): { close: () => void } {
-  const url = apiUrl(`/api/v1/pipeline/events/${encodeURIComponent(runId)}?library_root=${encodeURIComponent(libraryRoot)}`)
+  const url = apiUrl(
+    `/api/v1/pipeline/events/${encodeURIComponent(docId)}?library_root=${encodeURIComponent(libraryRoot)}&job_id=${encodeURIComponent(jobId)}`,
+  )
   const es = new EventSource(url)
 
   const handleNamedEvent = (level: string, raw: MessageEvent) => {
@@ -166,18 +184,6 @@ export async function ingestList(libraryRoot: string): Promise<IngestTask[]> {
   )
 }
 
-interface IngestStatsResponse {
-  stats: QueueStats
-}
-
-export async function ingestStats(libraryRoot: string): Promise<QueueStats> {
-  return invokeWithError(
-    () => httpPost<IngestStatsResponse>('/api/v1/pipeline/queue/stats', { library_root: libraryRoot })
-      .then((r) => r.stats),
-    ErrorCode.ApiError,
-  )
-}
-
 export interface IngestWorkerStatus {
   status: string
   ts: number
@@ -209,27 +215,4 @@ export async function ingestGetLogs(
       }).then((response) => (Array.isArray(response.logs) ? response.logs : [])),
     ErrorCode.ApiError,
   )
-}
-
-/** 当前会话内用户主动触发的 doc_id 集合，用于跨页 toast 去噪。 */
-const selfTriggeredDocs = new Set<string>()
-
-export function trackSelfTriggeredDoc(docId: string): void {
-  selfTriggeredDocs.add(docId)
-  // 避免集合无限增长：超过 100 时清理最旧的 50 个。
-  if (selfTriggeredDocs.size > 100) {
-    const iter = selfTriggeredDocs.values()
-    for (let i = 0; i < 50; i++) {
-      const value = iter.next().value
-      if (value !== undefined) selfTriggeredDocs.delete(value)
-    }
-  }
-}
-
-export function isSelfTriggeredDoc(docId: string): boolean {
-  return selfTriggeredDocs.has(docId)
-}
-
-export function removeSelfTriggeredDoc(docId: string): void {
-  selfTriggeredDocs.delete(docId)
 }

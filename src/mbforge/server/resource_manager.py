@@ -3,7 +3,7 @@
 Central registry and installer for external resources (models, Python packages,
 and binary tools). Models default to ModelScope, Python packages default to the
 Tsinghua mirror. All runtime availability checks flow through this module so
-the CLI and server can fail fast before starting the pipeline.
+the server can fail fast before starting the pipeline.
 
 The heavy cache-discovery and download implementations live in
 ``models.assets.locator`` and ``models.assets.downloader``; this module keeps
@@ -50,7 +50,7 @@ RESOURCE_CATALOG: dict[str, ResourceInfo] = {
         id="moldet",
         name="MolDetv2-YOLO26",
         type=ResourceType.MODEL,
-        description="MolDetv2 (YOLO26) 分子检测器，仅识别分子结构（无 coref 标识符）",
+        description="MolDetv2 (YOLO26) 分子检测器，仅识别分子结构（无 labels 标识符）",
         size_mb=12,
         license="cc-by-nc-sa-4.0",
         # 注意：ModelScope 的 UniParser/MolDetv2 仓库只有 yolo11n 权重；yolo26n
@@ -68,16 +68,21 @@ RESOURCE_CATALOG: dict[str, ResourceInfo] = {
     ),
     "molparser": ResourceInfo(
         id="molparser",
-        name="MolParser-Mobile",
+        name="MolParser-Mobile-V2",
         type=ResourceType.MODEL,
-        description="MolParser-Mobile 分子结构图 → E-SMILES",
+        description=(
+            "MolParser-Mobile-V2 分子结构图 → E-SMILES 2.0（384×384 输入、384 token "
+            "输出，Markush/不定连接覆盖扩展）"
+        ),
         size_mb=20,
         license="cc-by-nc-sa-4.0",
         license_url="https://github.com/dptech-corp/MolParser/blob/main/LICENSE",
-        ms_repo="UniParser/MolParser-Mobile",
-        hf_repo="UniParser/MolParser-Mobile",
+        ms_repo="UniParser/MolParser-Mobile-V2",
+        hf_repo="UniParser/MolParser-Mobile-V2",
         download_type="snapshot",
-        local_name="MolParser-Mobile",
+        # 目录名带 V2：本地已有的 MolParser-Mobile 目录是 V1 权重，沿用旧名会
+        # 让 V1 被当成已就绪、永远不更新。
+        local_name="MolParser-Mobile-V2",
         source_url="https://github.com/dptech-corp/MolParser",
         files=[
             "config.json",
@@ -120,28 +125,23 @@ RESOURCE_CATALOG: dict[str, ResourceInfo] = {
         allow_patterns=["*.onnx", "*.json", "LICENSE"],
         source_url="https://huggingface.co/PatSnap/Hiro-Layout",
     ),
-    "slanet_table": ResourceInfo(
-        id="slanet_table",
-        name="SLANet-1M Table Structure",
+    # ──── Python 包（清华源）────
+    "molparser_confidence": ResourceInfo(
+        id="molparser_confidence",
+        name="MolParser-Confidence",
         type=ResourceType.MODEL,
         description=(
-            "SLANet-1M 表格结构识别（ONNX 导出，dimtri009 微调，MIT）："
-            "输出结构 token 序列 + 每 token 单元格坐标，配合 RapidOCR "
-            "还原表格 HTML。仅需 onnxruntime，无 paddlepaddle 依赖。"
+            "识别置信度头（冻结 MolParser 骨干上的小 MLP）。自训产物，无远程仓库："
+            "手工放置 head.pt 即启用，缺失时识别链路行为不变。"
         ),
-        size_mb=8,
-        license="mit",
-        license_url="https://huggingface.co/dimtri009/SLANet-1M",
+        size_mb=1,
+        license="cc-by-nc-sa-4.0",
         ms_repo="",
-        # ONNX 再导出仓库（源权重为 PaddlePaddle 格式 dimtri009/SLANet-1M）。
-        hf_repo="bdatdo0601/slanet-1m-onnx",
-        download_type="snapshot",
-        local_name="SLANet-1M",
-        files=["slanet_1m.onnx", "inference.yml"],
-        allow_patterns=["*.onnx", "*.yml"],
-        source_url="https://huggingface.co/dimtri009/SLANet-1M",
+        hf_repo="",
+        download_type="file",
+        local_name="MolParser-Confidence/head.pt",
+        files=["head.pt"],
     ),
-    # ──── Python 包（清华源）────
     "rdkit": ResourceInfo(
         id="rdkit",
         name="RDKit",
@@ -192,7 +192,7 @@ ENVIRONMENT_CHECK_EXCLUDED: frozenset[str] = frozenset()
 # 门禁谓词（service.use_cases.pipeline.model_gate）经运行时端口读它，不在别处
 # 再抄一份。
 #
-# 为什么是这四个：它们都是 ResourceType.MODEL，权重缺失时 Extract 要么静默
+# 为什么是这三个：它们都是 ResourceType.MODEL，权重缺失时 Extract 要么静默
 # 降级（MolDet 缺失时返回空检测结果）要么在深层 stage 才抛错，所以必须在入队
 # 消费前就挡住。
 #
@@ -204,7 +204,6 @@ REQUIRED_PIPELINE_MODEL_IDS: tuple[str, ...] = (
     "moldet",
     "molparser",
     "hiro_layout",
-    "slanet_table",
 )
 
 
@@ -388,18 +387,17 @@ def _install_python_package(
         if result.returncode == 0:
             _emit({"status": "completed"})
             return True
-        else:
-            _emit(
-                {
-                    "status": "failed",
-                    "error": result.stderr[-500:] if result.stderr else "Unknown error",
-                }
-            )
-            return False
+        _emit(
+            {
+                "status": "failed",
+                "error": result.stderr[-500:] if result.stderr else "Unknown error",
+            }
+        )
+        return False
     except subprocess.TimeoutExpired:
         _emit({"status": "failed", "error": "安装超时"})
         return False
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - install failure reports failed status
         _emit({"status": "failed", "error": str(e)})
         return False
 
@@ -434,25 +432,23 @@ def _check_resource(resource_id: str) -> ResourceStatusResult:
 
             if info.download_type == "file":
                 return _check_model_file(info)
-            else:
-                return _check_model_snapshot(info)
-        elif info.type == ResourceType.PYTHON_PACKAGE:
+            return _check_model_snapshot(info)
+        if info.type == ResourceType.PYTHON_PACKAGE:
             return _check_python_package(info)
-        elif info.type == ResourceType.BINARY:
+        if info.type == ResourceType.BINARY:
             return ResourceStatusResult(
                 id=resource_id,
                 name=info.name,
                 type=info.type,
                 status=ResourceStatus.NOT_FOUND,
             )
-        else:
-            return ResourceStatusResult(
-                id=resource_id,
-                name=info.name,
-                type=info.type,
-                status=ResourceStatus.NOT_FOUND,
-            )
-    except Exception as e:
+        return ResourceStatusResult(
+            id=resource_id,
+            name=info.name,
+            type=info.type,
+            status=ResourceStatus.NOT_FOUND,
+        )
+    except Exception as e:  # noqa: BLE001 - status check degrades to a NOT_FOUND result
         return ResourceStatusResult(
             id=resource_id,
             name=resource_id,
@@ -477,8 +473,52 @@ def _record_model_outcome(resource_id: str, error: str | None) -> None:
             resource_id,
             {"status": "error", "error": error} if error else {"status": "ready"},
         )
-    except Exception:  # noqa: BLE001 — diagnostics must never break ensure()
+    except Exception:
         logger.debug("Failed to record model outcome", exc_info=True)
+
+
+def _download_model(info: ResourceInfo, callback: Callable[[dict], None]) -> bool:
+    # 双通道下载：国内优先 ModelScope，失败（网络/文件缺失/校验失败）
+    # 时回退 HuggingFace（HF_ENDPOINT 由 ensure_hf_mirror 指向镜像）。
+    # 未配置 ms_repo 的模型（如 Hiro-Layout，ModelScope 上不存在）跳过
+    # 第一通道，省掉一次注定 404 的往返。
+    from mbforge.server.models.assets.downloader import (
+        _download_model_from_hf,
+        _download_model_from_modelscope,
+    )
+
+    success = False
+    if info.ms_repo:
+        success = _download_model_from_modelscope(info, callback)
+    if not success and info.hf_repo:
+        logger.info(
+            "ModelScope download failed for %s; falling back to HuggingFace repo %s",
+            info.id,
+            info.hf_repo,
+        )
+        success = _download_model_from_hf(info, callback)
+    return success
+
+
+def _model_ensure_outcome(
+    cls: type[ResourceManager],
+    resource_id: str,
+    status: ResourceStatusResult,
+    last_failure: list[str],
+    success: bool,
+) -> ResourceStatusResult:
+    if success:
+        result = cls.check(resource_id)
+        if result.status == ResourceStatus.READY:
+            _record_model_outcome(resource_id, None)
+        else:
+            _record_model_outcome(resource_id, result.error or "下载后校验未通过")
+        return result
+    _record_model_outcome(
+        resource_id,
+        (last_failure[-1] if last_failure else None) or status.error or "下载失败",
+    )
+    return status
 
 
 # ---------------------------------------------------------------------------
@@ -548,30 +588,7 @@ class ResourceManager:
             if callback is not None:
                 callback(event)
 
-        success = False
-        if info.type == ResourceType.MODEL:
-            # 双通道下载：国内优先 ModelScope，失败（网络/文件缺失/校验失败）
-            # 时回退 HuggingFace（HF_ENDPOINT 由 ensure_hf_mirror 指向镜像）。
-            # 未配置 ms_repo 的模型（如 Hiro-Layout，ModelScope 上不存在）跳过
-            # 第一通道，省掉一次注定 404 的往返。
-            from mbforge.server.models.assets.downloader import (
-                _download_model_from_hf,
-                _download_model_from_modelscope,
-            )
-
-            if info.ms_repo:
-                success = _download_model_from_modelscope(info, _tracking_callback)
-            if not success and info.hf_repo:
-                logger.info(
-                    "ModelScope download failed for %s; falling back to "
-                    "HuggingFace repo %s",
-                    info.id,
-                    info.hf_repo,
-                )
-                success = _download_model_from_hf(info, _tracking_callback)
-        elif info.type == ResourceType.PYTHON_PACKAGE:
-            success = _install_python_package(info, _tracking_callback)
-        elif info.type == ResourceType.BINARY:
+        if info.type == ResourceType.BINARY:
             if callback:
                 callback(
                     {
@@ -580,25 +597,14 @@ class ResourceManager:
                     }
                 )
             return status
-
         if info.type == ResourceType.MODEL:
-            if success:
-                result = cls.check(resource_id)
-                if result.status == ResourceStatus.READY:
-                    _record_model_outcome(resource_id, None)
-                else:
-                    _record_model_outcome(
-                        resource_id, result.error or "下载后校验未通过"
-                    )
-                return result
-            _record_model_outcome(
-                resource_id,
-                (last_failure[-1] if last_failure else None)
-                or status.error
-                or "下载失败",
+            success = _download_model(info, _tracking_callback)
+            return _model_ensure_outcome(
+                cls, resource_id, status, last_failure, success
             )
-            return status
-
+        success = False
+        if info.type == ResourceType.PYTHON_PACKAGE:
+            success = _install_python_package(info, _tracking_callback)
         if success:
             return cls.check(resource_id)
         return status
@@ -613,16 +619,8 @@ class ResourceManager:
 
     @classmethod
     def get_molparser_path(cls) -> Path | None:
-        """获取 MolParser-Mobile 模型目录（含 model.safetensors，供识别后端加载）."""
+        """获取 MolParser-Mobile-V2 模型目录（含 model.safetensors，供识别后端加载）."""
         path = cls.get_model_path("molparser")
-        if path and path.exists():
-            return path
-        return None
-
-    @classmethod
-    def get_slanet_path(cls) -> Path | None:
-        """获取 SLANet-1M 表格识别模型目录（含 slanet_1m.onnx + inference.yml）."""
-        path = cls.get_model_path("slanet_table")
         if path and path.exists():
             return path
         return None

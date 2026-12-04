@@ -18,7 +18,6 @@ interface Props {
     originalHeight: number
     scale: number
   }) => void
-  onImageReady: (page: number, dataUrl: string) => void
   onTextContent: (page: number, items: { str: string; x: number; y: number; width: number; height: number }[]) => void
   onPageCount: (count: number) => void
 }
@@ -38,7 +37,6 @@ export default function PdfContinuousView({
   overlay,
   onPageChange,
   onPageRendered,
-  onImageReady,
   onTextContent,
   onPageCount,
 }: Props) {
@@ -93,10 +91,8 @@ export default function PdfContinuousView({
                   url={url}
                   pageNumber={page}
                   scale={scale}
-                  generateImage={page === currentPage}
                   showTextLayer={showTextLayer}
                   onPageRendered={onPageRendered}
-                  onImageReady={onImageReady}
                   onTextContent={onTextContent}
                   onPageCount={onPageCount}
                 />

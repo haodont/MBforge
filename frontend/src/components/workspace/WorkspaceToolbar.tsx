@@ -1,10 +1,9 @@
-/** Workspace toolbar — summary, bulk delete/export, view toggle, import button. */
+/** Workspace toolbar — library summary, PDF import and the grid/list toggle. */
 
 import { useTranslation } from 'react-i18next'
 import Button from '@/components/ui/Button'
-import { DownloadIcon, GridIcon, PlusIcon, TableIcon, TrashIcon } from '@/components/icons'
+import { GridIcon, TableIcon, UploadIcon } from '@/components/icons'
 import type { DocumentInfo } from '@/api/http/library'
-import { useActivityExport } from './useActivityExport'
 
 export type ViewMode = 'grid' | 'list'
 
@@ -12,32 +11,19 @@ export interface WorkspaceToolbarProps {
   documents: DocumentInfo[]
   viewMode: ViewMode
   onViewChange: (mode: ViewMode) => void
-  allDocumentsSelected: boolean
-  selectedDocuments: DocumentInfo[]
-  onToggleSelectAll: () => void
-  onRequestDeleteSelected: (docs: DocumentInfo[]) => void
-  deletePending: boolean
-  libraryRoot: string
+  /** Opens the hidden file picker; the upload itself lives in `Workspace`. */
   onImport: () => void
-  /** An import is running — disables the import button. */
-  importBusy: boolean
+  importing: boolean
 }
 
 export default function WorkspaceToolbar({
   documents,
   viewMode,
   onViewChange,
-  allDocumentsSelected,
-  selectedDocuments,
-  onToggleSelectAll,
-  onRequestDeleteSelected,
-  deletePending,
-  libraryRoot,
   onImport,
-  importBusy,
+  importing,
 }: WorkspaceToolbarProps) {
   const { t } = useTranslation()
-  const { exportPending, handleExport } = useActivityExport(libraryRoot)
   const totalPages = documents.reduce((total, doc) => total + Math.max(0, doc.page_count), 0)
 
   return (
@@ -47,43 +33,17 @@ export default function WorkspaceToolbar({
         <span>{t('workspace.pageCount', { count: totalPages })}</span>
       </div>
       <div className="workspace-toolbar-actions">
-        {documents.length > 0 && (
-          <div className="workspace-bulk-actions">
-            <Button
-              variant="ghost"
-              size="sm"
-              ariaPressed={allDocumentsSelected}
-              onClick={onToggleSelectAll}
-              disabled={deletePending}
-            >
-              {allDocumentsSelected ? t('workspace.deselectAll') : t('workspace.selectAll')}
-            </Button>
-            {selectedDocuments.length > 0 && (
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<DownloadIcon size={16} />}
-                onClick={() => void handleExport(selectedDocuments.map(doc => doc.doc_id))}
-                disabled={exportPending || deletePending || !libraryRoot}
-              >
-                {exportPending
-                  ? t('workspace.activityExportPending')
-                  : t('workspace.activityExportSelected', { count: selectedDocuments.length })}
-              </Button>
-            )}
-            {selectedDocuments.length > 0 && (
-              <Button
-                variant="danger"
-                size="sm"
-                icon={<TrashIcon size={16} />}
-                onClick={() => onRequestDeleteSelected(selectedDocuments)}
-                disabled={deletePending}
-              >
-                {t('workspace.deleteSelected', { count: selectedDocuments.length })}
-              </Button>
-            )}
-          </div>
-        )}
+        <Button
+          variant="primary"
+          size="sm"
+          icon={<UploadIcon size={16} />}
+          loading={importing}
+          ariaLabel={t('workspace.import')}
+          title={t('workspace.import')}
+          onClick={onImport}
+        >
+          {importing ? t('workspace.importing') : t('workspace.import')}
+        </Button>
         <span className="workspace-view-label">{viewMode === 'grid' ? t('workspace.viewGrid') : t('workspace.viewList')}</span>
         <div
           className="workspace-view-toggle"
@@ -113,16 +73,6 @@ export default function WorkspaceToolbar({
             <TableIcon size={16} />
           </Button>
         </div>
-        <Button
-          variant="secondary"
-          size="sm"
-          icon={<PlusIcon size={16} />}
-          className="workspace-import-btn"
-          onClick={onImport}
-          disabled={importBusy}
-        >
-          {importBusy ? t('library.importing') : t('library.importPdf')}
-        </Button>
       </div>
     </div>
   )

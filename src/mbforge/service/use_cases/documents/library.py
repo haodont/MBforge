@@ -1,9 +1,9 @@
 """LibraryStore — unified data store for the document library.
 
 Document records live in the SQLite ``documents`` table; the source PDFs live at
-``storage/{doc_id}/{file_name}``. ``doc_id`` is the SHA-256 hex digest of the
-file bytes, so identical content always maps to one document, and ``file_name``
-is unique, so two documents may not share a name.
+``storage/{doc_id}/{file_name}``. ``doc_id`` is the first eight hex characters
+of the file bytes' SHA-256, so identical content always maps to one document,
+and ``file_name`` is unique, so two documents may not share a name.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
+from typing import Any
 
 from mbforge.domain.document import (
     VISIBLE_DOCUMENT_STATUSES,
@@ -26,7 +27,18 @@ from mbforge.foundation.layout import LibraryLayout, sanitize_upload_filename
 from mbforge.foundation.logger import get_logger
 from mbforge.service.ports import get_repositories
 from mbforge.service.use_cases.documents.backup import create_backup
-from mbforge.service.use_cases.documents.document_refs import resolve_reference
+from mbforge.service.use_cases.documents.document_refs import (
+    DOC_ID_LENGTH,
+    resolve_reference,
+)
+from mbforge.service.use_cases.documents.family import (
+    decode_keys,
+    encode_keys,
+    match_labels,
+    merge_labels,
+    probe_family_keys,
+    siblings,
+)
 
 logger = get_logger("mbforge.service.use_cases.documents.library")
 
@@ -92,9 +104,14 @@ class LibraryStore:
         registered are returned as-is instead of being stored a second time.
         """
         safe_filename = sanitize_upload_filename(filename)
-        doc_id = sha256_file(src)
+        digest = sha256_file(src)
+        doc_id = digest[:DOC_ID_LENGTH]
         documents = get_repositories(self._root).documents
         existing = documents.get(doc_id)
+        if existing is None:
+            # A library created before ids were shortened stores the full
+            # digest; the same bytes must still deduplicate against it.
+            existing = documents.get(digest)
         if existing is not None:
             logger.info(
                 "Duplicate content; returning existing document %s (id=%s)",
@@ -138,8 +155,84 @@ class LibraryStore:
             # Lost a race on file_name: drop the copy we just stored.
             self._discard_stored_file(dest, storage_subdir)
             raise
+        # Family detection is the one dedupe signal that survives a language the
+        # reader cannot read, and knowing it before Extract is what lets a person
+        # pick the member to parse. Native text only here: the OCR model must not
+        # load on a request thread (the Extract stage re-runs this with OCR
+        # allowed once the model is up).
+        self.detect_family(doc_id, allow_ocr=False)
         logger.info("Document added: %s (id=%s)", safe_title, doc_id)
         return doc
+
+    def detect_family(self, doc_id: str, *, allow_ocr: bool = False) -> dict[str, str]:
+        """Record which registered document is the same invention as *doc_id*.
+
+        Runs on the import path because a family is the one dedupe signal that
+        survives a language the reader cannot read (the link is printed
+        digits), and because knowing it before Extract is what lets a person
+        decide which member to parse. Nothing is skipped here: the result is an
+        annotation on the row (``family_keys`` for the comparison, ``family_of``
+        for the display).
+
+        Reading a scan needs the OCR model, which must not load on a request
+        thread, so only a native text layer is read unless *allow_ocr* is set;
+        the Extract stage calls this again with OCR allowed once the model is
+        already loaded. A document that cannot be read keeps an empty key list.
+        """
+        repositories = get_repositories(self._root)
+        pdf_path = self.resolve_file(doc_id)
+        found = probe_family_keys(pdf_path, allow_ocr=allow_ocr) if pdf_path else set()
+        # Union with what the row already holds: the import pass reads only a
+        # native text layer, the Extract pass may read the same scan and fail,
+        # and a failed read must not erase keys an earlier pass did establish.
+        stored = repositories.documents.get(doc_id) or {}
+        keys = decode_keys(str(stored.get("family_keys") or "")) | found
+        fields = {"family_keys": encode_keys(keys)}
+        repositories.documents.update_metadata(doc_id, fields)
+        labels = self._relabel_family(doc_id)
+        if labels:
+            logger.info("Family detected for %s: %s", doc_id, labels)
+        return {"family_keys": fields["family_keys"], "family_of": labels}
+
+    def _relabel_family(self, doc_id: str) -> str:
+        """Recompute ``family_of`` for *doc_id* and every row it now links to.
+
+        The link has to be symmetric or the earlier member of a family keeps an
+        empty label forever: documents arrive one at a time, so the label of a
+        row that was alone when it was imported changes the moment its sibling
+        lands. Every sibling is rewritten from the shared keys, which is why the
+        keys are stored rather than a derived family id.
+
+        A row with no key of its own is left alone rather than blanked: the
+        import pass reads only a native text layer, so a scan whose keys are not
+        known yet must not erase a label written by hand or by an earlier pass.
+        """
+        documents = get_repositories(self._root).documents
+        rows = documents.list_rows()
+        stored = documents.get(doc_id) or {}
+        keys = decode_keys(str(stored.get("family_keys") or ""))
+        labels = merge_labels(
+            match_labels(keys, doc_id, rows), str(stored.get("family_of") or ""), rows
+        )
+        if not keys:
+            return labels
+        documents.update_metadata(doc_id, {"family_of": labels})
+        for row in siblings(keys, doc_id, rows):
+            other_id = str(row["doc_id"])
+            other_keys = decode_keys(str(row.get("family_keys") or ""))
+            if not other_keys:
+                continue
+            documents.update_metadata(
+                other_id,
+                {
+                    "family_of": merge_labels(
+                        match_labels(other_keys, other_id, rows),
+                        str(row.get("family_of") or ""),
+                        rows,
+                    )
+                },
+            )
+        return labels
 
     @staticmethod
     def _discard_stored_file(dest: Path, storage_subdir: Path) -> None:
@@ -168,12 +261,19 @@ class LibraryStore:
         return self.load_document(doc_id)
 
     def delete_documents(self, doc_ids: Sequence[str]) -> int:
-        """Remove many documents: storage dirs + registry rows + molecule data.
+        """Remove many documents: storage dirs + registry rows + derived data.
 
         Deletion is not backed up: the library is disposable local data, and a
         batch delete would otherwise leave one snapshot per document behind.
         Ids are de-duplicated and unknown ids are ignored; returns the number
         of ids processed.
+
+        Every document-scoped table is cleared here, not only the ones a
+        re-extract happens to overwrite: the ADR 0001 anchor index, its page
+        geometry and the relation pairs that resolve it are written per
+        document and never re-visited once the document is gone, so a delete
+        that skipped them left rows pointing at a ``doc_id`` no longer in the
+        registry.
         """
         ids = [doc_id for doc_id in dict.fromkeys(doc_ids) if doc_id]
         if not ids:
@@ -184,18 +284,38 @@ class LibraryStore:
             if storage_subdir.exists():
                 shutil.rmtree(storage_subdir, ignore_errors=True)
 
-        from mbforge.service.ports import get_database, get_repositories
+        from mbforge.service.ports import get_repositories
 
-        db = get_database(str(self._root))
         repositories = get_repositories(self._root)
         for doc_id in ids:
-            db.delete_document_molecule_data(doc_id)
+            repositories.database.delete_document_molecule_data(doc_id)
+            # Anchors cite evidence rows that are already gone at this point, so
+            # they are removed with the document rather than left dangling.
+            repositories.anchors.delete_document_index(doc_id)
             # The committed analysis snapshot goes with the document; a review
             # queue clear, by contrast, leaves the committed facts intact.
             repositories.patent_analysis.delete_document_state(doc_id)
-        get_repositories(self._root).documents.delete_many(ids)
+        repositories.documents.delete_many(ids)
+        # A per-document delete only knows the ids it was given. Older or
+        # interrupted deletes can leave rows whose document row is gone; the
+        # registry is canonical, so collect that residue now instead of letting
+        # it inflate anchors and molecules forever.
+        reaped = repositories.database.reap_orphaned_document_data()
+        if any(reaped.values()):
+            logger.info("Reaped orphaned rows after deleting %s: %s", ids, reaped)
         logger.info("Documents deleted: %s", ids)
         return len(ids)
+
+    def reap_orphaned_data(self) -> dict[str, int]:
+        """Remove library rows whose ``doc_id`` is absent from the registry.
+
+        Safe and idempotent: only unreachable residue from an older or
+        interrupted delete is removed. Exposed for maintenance when the library
+        already has no document rows to delete.
+        """
+        from mbforge.service.ports import get_repositories
+
+        return get_repositories(self._root).database.reap_orphaned_document_data()
 
     def list_documents(self) -> list[Document]:
         """Return every workspace-visible document, newest first.
@@ -213,9 +333,9 @@ class LibraryStore:
     def resolve_reference(self, reference: str) -> str | None:
         """Resolve a human document reference to its canonical ``doc_id``.
 
-        Accepts a full ``doc_id``, a unique hash prefix, the exact file name,
-        or the exact title. Returns ``None`` when nothing matches; raises
-        ``ValidationError`` when the reference is ambiguous.
+        Accepts the canonical ``doc_id``, the exact file name, or the exact
+        title. Returns ``None`` when nothing matches; raises ``ValidationError``
+        when the reference is ambiguous.
         """
         ref = reference.strip()
         if not ref:
@@ -245,19 +365,19 @@ class LibraryStore:
         ``backup=False`` skips the pre-clear snapshot for discard-style callers
         (task deletion) that do not intend to restore.
         """
-        from mbforge.service.ports import get_database
+        from mbforge.service.ports import get_repositories
 
         backup_path = (
             create_backup(self._root, doc_id, "pipeline_clear") if backup else None
         )
-        db = get_database(str(self._root))
-        db.delete_document_molecule_data(doc_id)
+        get_repositories(self._root).database.delete_document_molecule_data(doc_id)
 
         resolver = self._layout
         paths = [
             resolver.document_md(doc_id),
             resolver.report_json(doc_id),
             resolver.patent_facts_json(doc_id),
+            resolver.document_tree_json(doc_id),
         ]
         dirs = [
             resolver.crops_dir(doc_id),
@@ -288,6 +408,10 @@ class LibraryStore:
         """Update the document status in the registry."""
         get_repositories(self._root).documents.update_status(doc_id, status)
 
+    def update_document_metadata(self, doc_id: str, fields: dict[str, Any]) -> None:
+        """Update descriptive facts (title/language/has_text_layer/family_of)."""
+        get_repositories(self._root).documents.update_metadata(doc_id, fields)
+
     # ── File resolution ──────────────────────────────────────────
 
     def resolve_file(self, doc_id: str) -> str | None:
@@ -307,43 +431,15 @@ class LibraryStore:
 
 # ── Upload transport limits ──────────────────────────────────────
 
-# 200 MB cap on browser uploads. Large PDFs should be imported from the
-# filesystem or streamed; keeping the cap prevents OOM on malicious clients.
-MAX_UPLOAD_BYTES = 200 * 1024 * 1024
-
 
 class DocumentNotFoundError(MBForgeError):
     status_code = 404
     error_code = "document_not_found"
 
 
-class UploadTooLargeError(MBForgeError):
-    status_code = 413
-    error_code = "upload_too_large"
-
-
 def ensure_writable_root(root: str) -> None:
     """Create the library root directory (validating writability)."""
     Path(root).mkdir(parents=True, exist_ok=True)
-
-
-def create_upload_tmpfile(root: str) -> Path:
-    """Create an OS-level temp file for a streamed upload.
-
-    Uses the system temp directory instead of a ``{library_root}/tmp/``
-    folder so the library root stays free of transient scratch files.
-    """
-    import tempfile
-
-    with tempfile.NamedTemporaryFile(delete=False, suffix=".upload") as tmp:
-        return Path(tmp.name)
-
-
-def add_uploaded_file(
-    store: LibraryStore, tmp_path: Path, safe_name: str, title: str
-) -> Document:
-    """Register an uploaded file already streamed to ``tmp_path``."""
-    return store.add_uploaded_file_from_path(tmp_path, safe_name, title)
 
 
 # ── Document artifact reads ──────────────────────────────────────
@@ -353,7 +449,7 @@ def read_document_markdown(root: str, doc_id: str) -> str:
     """Read the canonical ``document.md`` for a document."""
     p = LibraryLayout(root).document_md(doc_id)
     if not p.is_file():
-        logger.error(f"document.md not found for {doc_id}")
+        logger.error("document.md not found for %s", doc_id)
         return "document.md not found run pipeline first"
     return p.read_text(encoding="utf-8")
 

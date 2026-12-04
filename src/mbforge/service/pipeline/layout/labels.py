@@ -79,6 +79,27 @@ def region_type_of(label: str) -> str:
     return HIRO_LABEL_TO_REGION_TYPE.get(label, "text")
 
 
+def is_read_as_text(label: str) -> bool:
+    """Whether the layout producer OCRs this detector label as running text.
+
+    Unknown labels — ``molecule`` included — are not detector text labels and
+    answer ``False``.
+    """
+    return HIRO_LABEL_TO_REGION_TYPE.get(label) in TEXT_REGION_TYPES
+
+
+def is_masked_region(label: str) -> bool:
+    """Whether this detector label is OCR'd with its structure drawings masked.
+
+    The region set the ``[MOL:n]`` contract numbers over: running text and
+    tables both blank a drawing before recognition, so both own tokens, and a
+    reader resolving them must select exactly this set or the page's drawings
+    would be numbered differently and the wrong one named.
+    """
+    region_type = HIRO_LABEL_TO_REGION_TYPE.get(label)
+    return region_type in TEXT_REGION_TYPES or region_type == "table"
+
+
 def category_of_region_type(region_type: str) -> str:
     """Evidence category of a RegionType (unknown types fall back to ``image``)."""
     return REGION_TYPE_CATEGORY.get(region_type, IMAGE)

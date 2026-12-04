@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import re
 import threading
+from typing import Any
 
 import numpy as np
 from PIL import Image
@@ -30,6 +31,17 @@ from mbforge.foundation.inference.ocr.geometry import tight_box
 from mbforge.foundation.logger import get_logger
 
 logger = get_logger(__name__)
+
+#: Tuning of the torch label engine, kept as data so a performance baseline
+#: records the values it actually measured (``scripts/bench_extract.py``).
+#: ``use_cls`` is off because the label window holds upright printed text, so the
+#: 0/180 classifier only costs a forward per call and rotates the boxes that
+#: ``tight_box`` / ``_isolation_flags`` read; ``det_limit_side_len`` is lowered
+#: because the erased label window is small and min-side 736 over-upscales it.
+TORCH_ENGINE_TUNING: dict[str, Any] = {
+    "use_cls": False,
+    "det_limit_side_len": 256,
+}
 
 # Process-wide RapidOCR engine. One instance is created on first use and reused
 # by every worker thread: RapidOCR loads detection + recognition models, so a
@@ -67,7 +79,7 @@ def _engine_name() -> str:
         moldet = getattr(cfg, "moldet", None)
         name = getattr(moldet, "ocr_engine", "torch") if moldet is not None else "torch"
         return (name or "torch").lower()
-    except Exception:
+    except Exception:  # noqa: BLE001 - config probe falls back to the default
         return "torch"
 
 
@@ -81,7 +93,7 @@ def _fallback_enabled() -> bool:
         if moldet is None:
             return True
         return bool(getattr(moldet, "ocr_engine_fallback", True))
-    except Exception:
+    except Exception:  # noqa: BLE001 - config probe falls back to the default
         return True
 
 
@@ -98,7 +110,7 @@ def _ocr_mode() -> str:
             else "inprocess"
         )
         return (mode or "inprocess").lower()
-    except Exception:
+    except Exception:  # noqa: BLE001 - config probe falls back to the default
         return "inprocess"
 
 
@@ -108,7 +120,7 @@ def _try_onnx():
         from rapidocr_onnxruntime import RapidOCR
 
         return RapidOCR()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - optional onnx backend missing disables enrichment
         logger.warning(
             "onnxruntime OCR backend unavailable (%s); crop-label OCR disabled", exc
         )
@@ -128,6 +140,9 @@ def _create_engine(name: str, device_id: int = 0):
     ``device_id`` selects the CUDA device for the torch engine (used by the
     persistent-daemon path so OCR can sit on a dedicated/secondary GPU rather
     than competing with MolDet/MolParser on device 0).
+
+    The torch engine's direction classification and detection min-side come from
+    :data:`TORCH_ENGINE_TUNING`; the onnx engine is the package default.
     """
     if name == "torch":
         try:
@@ -138,6 +153,8 @@ def _create_engine(name: str, device_id: int = 0):
 
                 return RapidOCR(
                     params={
+                        "Global.use_cls": TORCH_ENGINE_TUNING["use_cls"],
+                        "Det.limit_side_len": TORCH_ENGINE_TUNING["det_limit_side_len"],
                         "Det.engine_type": EngineType.TORCH,
                         "Cls.engine_type": EngineType.TORCH,
                         "Rec.engine_type": EngineType.TORCH,
@@ -145,7 +162,7 @@ def _create_engine(name: str, device_id: int = 0):
                         "EngineConfig.torch.cuda_ep_cfg.device_id": device_id,
                     }
                 )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - torch engine init failure falls back to onnx
             logger.warning("torch OCR engine unavailable (%s)", exc)
         if _fallback_enabled():
             onnx_engine = _try_onnx()

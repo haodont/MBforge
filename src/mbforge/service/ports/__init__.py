@@ -11,6 +11,7 @@ from mbforge.ports.repositories import (
 )
 
 from .api_surface import ApiField, ApiRoute, ApiSurfaceProvider
+from .inference import InferencePort
 from .pipeline import (
     PipelineRuntime,
     TaskCancelledError,
@@ -23,18 +24,19 @@ __all__ = [
     "ApiField",
     "ApiRoute",
     "ApiSurfaceProvider",
-    "DatabaseRepository",
     "ArtifactStore",
+    "DatabaseRepository",
     "EvidenceRepository",
+    "InferencePort",
     "LibraryRepositories",
     "PipelineRuntime",
+    "RuntimeProvider",
     "TaskCancelledError",
     "configure_pipeline_runtime",
     "configure_repository_factory",
+    "configure_runtime_provider",
     "get_database",
     "get_pipeline_runtime",
     "get_repositories",
-    "RuntimeProvider",
-    "configure_runtime_provider",
     "get_runtime",
 ]

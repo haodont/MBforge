@@ -45,6 +45,7 @@ from mbforge.service.pipeline.artifacts.hydration import (
     register_evidence_kinds,
 )
 from mbforge.service.pipeline.extract.text import ExtractedDocument
+from mbforge.service.pipeline.patent.sections import section_ids_by_row
 from mbforge.service.use_cases.documents.source_evidence import list_evidence
 
 
@@ -73,14 +74,18 @@ def build_document_overlay(library_root: str, doc_id: str, path: str) -> dict[st
     in code), so every stored label can be mapped to a category.
     """
     register_evidence_kinds()
+    rows = list_evidence(library_root, doc_id)
+    section_ids = section_ids_by_row(rows, doc_id)
     text_by_page: dict[int, list[dict[str, Any]]] = {}
     image_by_page: dict[int, list[dict[str, Any]]] = {}
     pages: dict[str, list[dict[str, Any]]] = {}
     count = 0
-    for item in list_evidence(library_root, doc_id):
+    for index, item in enumerate(rows):
         category = category_of(item.kind)
         if category == MOLECULE:
-            pages.setdefault(str(item.page), []).append(_molecule_entry(item))
+            pages.setdefault(str(item.page), []).append(
+                _molecule_entry(item, section_ids[index])
+            )
             count += 1
         elif category == IMAGE:
             image_by_page.setdefault(item.page, []).append(_block(item, "image", None))
@@ -128,11 +133,12 @@ def _block(
     }
 
 
-def _molecule_entry(item: SourceEvidence) -> dict[str, Any]:
+def _molecule_entry(item: SourceEvidence, section_id: str | None) -> dict[str, Any]:
     """One molecule row → one overlay entry.
 
     Molecule metadata is stored as JSON in ``raw_text`` because the canonical
-    SQL evidence row is the only runtime source for the overlay.
+    SQL evidence row is the only runtime source for the overlay. ``section_id``
+    is the example the structure is printed under, by canonical reading order.
     """
     x0, y0, x1, y1 = item.bbox
     page_idx = item.page - 1
@@ -170,4 +176,5 @@ def _molecule_entry(item: SourceEvidence) -> dict[str, Any]:
         "bbox_y1": y1,
         "crop_relpath": crop,
         "conf_moldet": confidence,
+        "section_id": section_id or "",
     }

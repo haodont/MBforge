@@ -21,14 +21,12 @@ interface Props {
   currentPage: number
   selectedDetection: number | null
   selectedOcrIndex: number | null
-  isDetecting: boolean
   showMolecules?: boolean
   showOcr?: boolean
   onMoleculeClick?: (info: {
     page: number
     bbox?: [number, number, number, number] | null
   }) => void
-  onRecognize: () => void
   setSelectedDetection: Dispatch<SetStateAction<number | null>>
   setSelectedOcrIndex: Dispatch<SetStateAction<number | null>>
   setSelectedEvidenceId: Dispatch<SetStateAction<string | null>>
@@ -41,11 +39,9 @@ const PdfOverlays = memo(function PdfOverlays({
   currentPage,
   selectedDetection,
   selectedOcrIndex,
-  isDetecting,
   showMolecules = true,
   showOcr = true,
   onMoleculeClick,
-  onRecognize,
   setSelectedDetection,
   setSelectedOcrIndex,
   setSelectedEvidenceId,
@@ -66,8 +62,6 @@ const PdfOverlays = memo(function PdfOverlays({
         setSelectedEvidenceId(detection?.evidence_id ?? null)
         onMoleculeClick?.({ page: currentPage, bbox: detection?.bbox_pdf })
       }}
-      onRecognize={onRecognize}
-      isRecognizing={isDetecting}
     />
   ) : null
 

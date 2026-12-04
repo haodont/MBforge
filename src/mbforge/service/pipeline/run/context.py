@@ -13,11 +13,33 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from mbforge.foundation.logger import reset_trace, set_trace
-from mbforge.service.pipeline.run.models import PipelineResult
 
 if TYPE_CHECKING:
     from mbforge.domain.evidence import SourceEvidence
     from mbforge.service.pipeline.extract.text import ExtractedDocument
+
+
+@dataclass
+class PipelineEvent:
+    stage: str
+    event: str | None = None
+    message: str = ""
+    data: dict = field(default_factory=dict)
+
+
+@dataclass
+class PipelineResult:
+    doc_id: str
+    page_count: int = 0
+    parser: str = ""
+    title: str = ""
+    duration_ms: int = 0
+    stage_timings: dict[str, int] = field(default_factory=dict)
+    current_stage: str | None = None
+    """The stage (queue node) that just completed in this invocation."""
+
+
+ProgressCallback = Callable[[PipelineEvent], None]
 
 
 @dataclass
@@ -38,7 +60,6 @@ class PipelineContext:
         document_evidence: SQL-loaded source evidence; secondary stages
             reference it by ``evidence_id``
         extracted: ExtractedDocument reconstructed from the SQL evidence
-        rough_md_path: Temporary rough markdown path (Markdown stage)
         document_md_path: Canonical final Markdown artifact (Markdown stage)
         molecule_stats: Molecule extraction statistics
         candidates: List of Molecule
@@ -59,20 +80,14 @@ class PipelineContext:
     )
 
     # ---- Run-scoped artifact staging (PIPE-13) ----
-    # ``run_id`` identifies this single pipeline run; ``staging_dir`` is
-    # ``storage/{doc_id}/.staging/`` where new images/crops evidence
-    # is written until the runner promotes it on success. ``None`` means
-    # stages write directly to the canonical evidence dirs (legacy path).
+    # ``staging_dir`` is ``storage/{doc_id}/.staging/`` where new images/crops
+    # evidence is written until the worker promotes it on success. ``None``
+    # means stages write directly to the canonical evidence dirs (legacy path).
     staging_dir: Path | None = None
-    # The ingestion attempt's run ID (minted once at enqueue, shared by every
-    # queue node of that attempt); Patent facts retain it as run metadata even
-    # though the artifact has a document-level path.
-    run_id: str | None = None
     # ---- Stage 1: Extract ----
     extracted: ExtractedDocument | None = None
     document_evidence: list[SourceEvidence] = field(default_factory=list)
 
-    rough_md_path: Path | None = None
     document_md_path: Path | None = None
     molecule_stats: dict[str, Any] = field(default_factory=dict)
     candidates: list[Any] = field(default_factory=list)
@@ -106,7 +121,6 @@ class RunContext:
 
     ctx: PipelineContext | None = field(default=None, repr=False)
     staging_dir: Path | None = None
-    run_id: str | None = None
     start_time: float = 0.0
     stage_timings: dict[str, int] = field(default_factory=dict)
     trace_token: Any = field(default=None, repr=False)
@@ -119,13 +133,10 @@ class RunContext:
         doc_id: str,
         *,
         task_id: str | None = None,
-        run_id: str | None = None,
         stage: str | None = None,
     ) -> RunContext:
-        """Build the run, set the trace, bind the attempt run ID, stage the dir."""
+        """Build the run, set the trace, and stage the directory."""
         from mbforge.service.pipeline.artifacts.staging import staging_dir
-        from mbforge.service.pipeline.run.checkpoint import ensure_attempt_run
-        from mbforge.service.pipeline.run.ids import mint_run_id
 
         root = Path(library_root)
         ctx = PipelineContext(
@@ -145,12 +156,6 @@ class RunContext:
         run.trace_token = set_trace(doc_id=doc_id)
         run.staging_dir = staging_dir(root, doc_id)
         ctx.staging_dir = run.staging_dir
-        # One run ID per ingestion attempt: every node of the attempt reuses
-        # it, so the extract branch and its downstream stages always agree on
-        # the run ID.
-        run.run_id = run_id or mint_run_id(root, doc_id)
-        ctx.run_id = run.run_id
-        ensure_attempt_run(run.staging_dir, run.run_id)
         run.start_time = time.monotonic()
         return run
 
@@ -164,7 +169,6 @@ class RunContext:
         assert ctx is not None
         return PipelineResult(
             doc_id=ctx.doc_id,
-            run_id=self.run_id,
             page_count=ctx.extracted.page_count if ctx.extracted else 0,
             parser=ctx.extracted.parser if ctx.extracted else "",
             title=ctx.extracted.title if ctx.extracted else "",

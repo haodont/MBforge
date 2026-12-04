@@ -114,16 +114,31 @@ def test_parse_simple_activity_table_records_cells_and_forwards_default_target()
 
 
 def test_nd_cells_are_missing_not_measurements() -> None:
-    """``ND`` is no data: it is counted as handled and publishes no record."""
+    """A published no-data marker publishes no record and withholds no row.
+
+    The same statement is printed as ``ND``, as a dash, and OCR reads a dash as
+    several different characters; all of them must count as *handled*, or
+    ``_simple_activity_table_is_complete`` discards the table and every readable
+    value in it (US20250289792A1 p71: 15 dash cells cost 71 readings).
+    """
     table = (
-        "| Example | Activity | Activity |\n"
-        "|---|---|---|\n"
-        "| 1 | +++ | ++ |\n"
-        "| 2 | +++ | ND |"
+        "| Example | Activity | Activity | Activity | Activity | Activity |\n"
+        "|---|---|---|---|---|---|\n"
+        "| 1 | +++ | ++ | 12.5 | 7.2 | —— |\n"
+        "| 2 | +++ | ND | 一 | — | 5.1 |"
     )
     records = _parse_simple_activity_table(table, table_idx=0, page_num=42)
 
-    assert [record.row_label for record in records] == ["1", "1", "2"]
+    # Row 1 keeps its three readable values; row 2 keeps only its one; the dash
+    # and ``ND`` cells contribute nothing and block nothing.
+    assert [record.value_text for record in records] == [
+        "+++",
+        "++",
+        "12.5",
+        "7.2",
+        "+++",
+        "5.1",
+    ]
     assert all("ND" not in record.value_text for record in records)
     assert _simple_activity_table_is_complete(table, records)
 
@@ -139,6 +154,27 @@ def test_example_prefix_overrides_a_compound_header() -> None:
 
     assert [record.reference_type for record in records] == ["compound", "example"]
     assert [record.reference_key for record in records] == ["1", "29"]
+
+
+def test_example_header_keeps_a_code_reference_in_the_compound_space() -> None:
+    """``Example No.`` disambiguates a bare number, not a compound code.
+
+    WO2022111473A1 p113 prints ``Example No. | Potency`` with ``S01``-style
+    codes. Rewriting ``S01`` as ``Example S01`` loses the key entirely (the
+    example space only accepts digits), which left all 29 of that table's
+    readings unattributed with ``no_printed_designation``.
+    """
+    table = (
+        "| Example No. | IC50 (nM) | Example No. | IC50 (nM) |\n"
+        "|---|---|---|---|\n"
+        "| S01 | 12 | 2 | 29 |"
+    )
+    records = _parse_simple_activity_table(table, table_idx=0, page_num=113)
+
+    keys = {(record.reference_key, record.reference_type) for record in records}
+    assert ("S01", "compound") in keys
+    # The bare number still takes the header's space.
+    assert ("2", "example") in keys
 
 
 # --- extract_activity_measurements_from_evidence: readings and gaps ---
@@ -169,6 +205,29 @@ def test_printed_positive_control_keeps_its_reading_and_explicit_endpoint() -> N
     assert control["provenance"]["reference_key"] is None
     assert control["mol_id"] is None and control["linking_status"] == "pending"
     assert [issue["code"] for issue in issues] == ["compound_reference_unresolved"]
+
+
+def test_positive_control_spellings_keep_readings_without_minting_compounds() -> None:
+    """A control row is a semantic role, so every configured spelling is read.
+
+    The earlier literal ``阳参化合物`` check worked on one patent's print only;
+    an English ``positive control`` row must carry its measurement too, while
+    its reference stays unresolved — a control is never a compound identity.
+    """
+    labels = ["阳性对照", "reference control"]
+    for label in labels:
+        text = (
+            "| 化合物编号 | MRGPRX2 拮抗剂活性IC50(nM) |\n"
+            "| --- | --- |\n"
+            f"| {label} | 0.2 |"
+        )
+        measurements, issues = extract_activity_measurements_from_evidence(
+            [_evidence(text, kind="tab")], DOC
+        )
+        assert len(measurements) == 1, label
+        assert measurements[0]["provenance"]["reference_raw"] == label
+        assert measurements[0]["provenance"]["reference_key"] is None
+        assert [issue["code"] for issue in issues] == ["compound_reference_unresolved"]
 
 
 def test_prose_measurement_needs_a_compound_reference_to_be_kept() -> None:
@@ -610,7 +669,7 @@ def test_published_table_shapes_parse_spanning_and_repeated_headers() -> None:
         "E003",
     ]
 
-    # Actual SLANet shapes: explicit row/column spans must keep the target in
+    # Actual table-reader shapes: explicit row/column spans must keep the target in
     # its own logical column. Existing Markdown fixtures have already lost spans.
     for html, targets in (
         (
@@ -1037,3 +1096,158 @@ def test_transposed_table_reads_the_compound_from_the_column_header() -> None:
         "人",
         "小鼠",
     }
+
+
+def test_designation_column_never_becomes_a_value_column():
+    """``Ex.`` is the row's designation, not a potency of that number.
+
+    US20250289792A1 prints its table under a spanning assay title, and the title
+    lends every column a metric. Without the guard the ``Ex.`` column is read as
+    a value column too, so each row yields a second reading whose value equals
+    its own example number (104 readings, 49 of them duplicates of this kind).
+    """
+    md = (
+        "| hMRGX2 Cellular Potency (pEC5o) and Binding Affinity (pKa)-Continued "
+        "| hMRGX2 Cellular Potency (pEC5o) and Binding Affinity (pKa)-Continued "
+        "| hMRGX2 Cellular Potency (pEC5o) and Binding Affinity (pKa)-Continued |\n"
+        "| --- | --- | --- |\n"
+        "| Ex. | pEC50 | pKd |\n"
+        "| 150 | 6.381 |  |\n"
+        "| 151 | 6.250 | 7.1 |\n"
+    )
+
+    records = _parse_simple_activity_table(md, 0, 71, default_target="")
+
+    assert [(r.reference_key, r.value_text) for r in records] == [
+        ("150", "6.381"),
+        ("151", "6.250"),
+        ("151", "7.1"),
+    ]
+    assert all(r.target != "Ex." for r in records)
+
+
+def test_spanning_title_does_not_give_its_own_metric_to_every_column() -> None:
+    """Each column keeps the endpoint its own header cell prints.
+
+    A US filing spans one title over the table — ``hMRGX2 Cellular Potency
+    (pEC5o) and Binding Affinity (pKd)`` — and prints the real endpoint row
+    below the separator (``Ex. | pEC50 | pKd``). The title names *two* endpoints,
+    so reading it first gave its ``pKd`` to the ``pEC50`` column: measured on
+    US20250289792A1, five pEC50 values were stored as pKd (7.159 recorded as
+    69.34 nM pKd when it is the pEC50 of the same row).
+    """
+    title = "hMRGX2 Cellular Potency (pEC5o) and Binding Affinity (pKd)"
+    md = (
+        f"| {title} |  |  |\n"
+        "| --- | --- | --- |\n"
+        "| Ex. | pEC50 | pKd |\n"
+        "| 1 | 7.159 | 6.724 |\n"
+    )
+
+    records = _parse_simple_activity_table(md, 0, 70)
+
+    assert [(r.reference_key, r.metric, r.value_text) for r in records] == [
+        ("1", "pEC50", "7.159"),
+        ("1", "pKd", "6.724"),
+    ]
+    # Both endpoints are log10, so both convert to a molar potency.
+    assert records[0].scale == "log10"
+    assert records[1].scale == "log10"
+
+
+def test_traditional_chinese_example_prefix_evaluates_every_spelling() -> None:
+    """One designation space, every script a CJK filing prints it in.
+
+    ``實例92`` is how TW202623812A prints "example 92' (145 times); the same
+    document was read and its 15 prose readings then dropped, because the
+    example prefix accepted only the simplified long form and the Japanese
+    shinjitai one.
+    """
+    from mbforge.domain.patent import designation_key
+
+    expectations = {
+        "实施例92": "@example:92",  # simplified long
+        "实例92": "@example:92",  # simplified short
+        "實施例92": "@example:92",  # traditional long
+        "實例92": "@example:92",  # traditional short
+        "実施例92": "@example:92",  # Japanese shinjitai
+        "Example 92": "@example:92",
+    }
+    for printed, expected in expectations.items():
+        assert designation_key(printed) == expected, printed
+
+    # The compound space is written the same in every script and must not
+    # collapse into the example space.
+    assert designation_key("化合物92") == "92"
+
+
+#: ``KR20250121245A`` p35 and ``WO2025163462A1`` p53 print a potency table as two
+#: headerless columns — the compound number and a grade letter — and define the
+#: grades in a legend above the table. The OCR damaged the header row
+#: (``| 京 | (1) |``), which is why the table states no endpoint at all: the
+#: legend is the only thing that says what an ``A`` measured.
+_GRADED_LEGEND = {
+    "A": "IC50 < 500 nM",
+    "B": "500 nM ≤ IC50 < 1 uM",
+    "C": "1 uM ≤ IC50 < 3 uM",
+}
+_GRADED_TABLE_KR = "\n".join(
+    [
+        "| \ufffd\ufffd | (1) |",
+        "| --- | --- |",
+        "| 2 | A |",
+        "| 12 | B |",
+        "| 20 | C |",
+    ]
+)
+
+
+def test_headerless_grade_table_is_read_through_the_page_legend() -> None:
+    """A table that names no endpoint is read when its page defines the grades.
+
+    The same table without the legend stays unread: the letters alone say
+    nothing about what was measured, so abstaining is the only supported answer.
+    """
+    without = _parse_simple_activity_table(
+        _GRADED_TABLE_KR, table_idx=0, page_num=35, legend=None
+    )
+    with_legend = _parse_simple_activity_table(
+        _GRADED_TABLE_KR, table_idx=0, page_num=35, legend=_GRADED_LEGEND
+    )
+
+    assert without == []
+    assert [(item.reference_raw, item.metric) for item in with_legend] == [
+        ("2", "IC50"),
+        ("12", "IC50"),
+        ("20", "IC50"),
+    ]
+    assert [item.qualitative_label for item in with_legend] == [
+        "IC50 < 500 nM",
+        "500 nM ≤ IC50 < 1 uM",
+        "1 uM ≤ IC50 < 3 uM",
+    ]
+    # The damaged header row is not a reading: it prints no grade.
+    assert "京" not in [item.reference_raw for item in with_legend]
+
+
+def test_a_legend_that_names_no_endpoint_does_not_grade_a_table() -> None:
+    """A mobile phase is not a potency bin, so its letters grade nothing.
+
+    ``A: water with 0.1% formic acid`` is a chromatographic legend; reading the
+    table through it would print an IC50 the page never states.
+    """
+    table = "\n".join(
+        [
+            "| 2 | A |",
+            "| --- | --- |",
+            "| 9 | B |",
+        ]
+    )
+    mobile_phase = {"A": "water with 0.1% formic acid", "B": "acetonitrile"}
+
+    assert (
+        _parse_simple_activity_table(
+            table, table_idx=0, page_num=10, legend=mobile_phase
+        )
+        == []
+    )

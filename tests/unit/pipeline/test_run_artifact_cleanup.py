@@ -23,12 +23,10 @@ from mbforge.service.pipeline.cancellation import TaskCancelledError
 from mbforge.service.pipeline.extract.text import (
     ExtractedDocument,
     PageContent,
-    TextSpan,
 )
 from mbforge.service.pipeline.runner import cancel_task, run_pipeline
 
 _DOC_ID = "sample_doc"
-_RUN_ID = "20260909123456"
 
 
 def _dag_order() -> list[str]:
@@ -62,7 +60,6 @@ def _fake_layout_page(num: int, text: str) -> PageContent:
                 "text": text,
             }
         ],
-        text_spans=[TextSpan(text, bbox, 0)],
     )
 
 
@@ -72,7 +69,7 @@ def _fake_extract_layout_text(
     layout_config: dict | None = None,
     cancel_check: Any = None,
 ) -> ExtractedDocument:
-    """Stand-in for extract_layout_text."""
+    """Stand-in for the layout half of the single producer."""
     return ExtractedDocument(
         raw_text="page one text\n\npage two text",
         page_count=2,
@@ -80,6 +77,24 @@ def _fake_extract_layout_text(
             _fake_layout_page(1, "page one text"),
             _fake_layout_page(2, "page two text"),
         ],
+    )
+
+
+def _fake_extract_document(
+    pdf_path: str,
+    *,
+    doc_id: str = "",
+    library_root: str = "",
+    layout_config: dict | None = None,
+    cancel_check: Any = None,
+    staging_dir: Any = None,
+) -> tuple:
+    """Stand-in for the single producer: layout plus a dropped staged crop."""
+    return (
+        _fake_extract_layout_text(pdf_path, doc_id, layout_config, cancel_check),
+        _fake_extract_molecules(
+            pdf_path, library_root, doc_id, staging_dir=staging_dir
+        ),
     )
 
 
@@ -110,12 +125,8 @@ def _run(
 ):
     patches = [
         patch(
-            "mbforge.service.pipeline.extract.text.extract_layout_text",
-            side_effect=_fake_extract_layout_text,
-        ),
-        patch(
-            "mbforge.service.pipeline.detection.extraction.extract_molecules_from_pdf",
-            side_effect=_fake_extract_molecules,
+            "mbforge.service.pipeline.extract.text.extract_document",
+            side_effect=_fake_extract_document,
         ),
     ]
     if fail_patent_publish:
@@ -138,7 +149,6 @@ def _run(
                 str(library_root),
                 doc_id=_DOC_ID,
                 stage=stage,
-                run_id=_RUN_ID,
                 task_id=task_id,
                 on_progress=on_progress,
             )

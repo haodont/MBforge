@@ -1,17 +1,12 @@
 /** React Query hooks for the human-review queue. */
 
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQuery } from '@tanstack/react-query'
 import {
   reviewQueue,
   reviewStats,
-  reviewDecide,
-  reviewDecideFiltered,
-  reviewClear,
   reviewHistory,
   reviewItem,
-  type ReviewAction,
   type ReviewKind,
-  type ReviewDecisionItem,
   type ReviewQueueItem,
   type ReviewStatus,
 } from '../../http/review'
@@ -54,65 +49,6 @@ export function useReviewItem(libraryRoot: string, kind: ReviewKind | null, id: 
     queryKey: [...queryKeys.review.all, 'item', libraryRoot, kind ?? '', id ?? ''],
     queryFn: () => reviewItem(libraryRoot, kind ?? 'designation_unbound', id as string),
     enabled: Boolean(libraryRoot) && Boolean(id),
-  })
-}
-
-/** Submit a confirm/reject/reopen decision and refresh the queue + stats. */
-export function useReviewDecide() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (args: {
-      libraryRoot: string
-      items: ReviewDecisionItem[]
-      action: ReviewAction
-      reason?: string
-    }) => reviewDecide(args.libraryRoot, args.items, args.action, args.reason ?? ''),
-    onSuccess: (_data, variables) => {
-      void qc.invalidateQueries({ queryKey: queryKeys.review.all })
-      // A decision on any kind can rewrite the molecule and document
-      // projections (a corrected structure, a bound reading, an AI proposal),
-      // so both caches are refreshed uniformly.
-      void qc.invalidateQueries({ queryKey: queryKeys.documents.all })
-      void qc.invalidateQueries({ queryKey: queryKeys.molecules.all })
-      for (const item of variables.items) {
-        void qc.invalidateQueries({
-          queryKey: queryKeys.review.history(variables.libraryRoot, item.id),
-        })
-      }
-    },
-  })
-}
-
-/** Decide a whole filtered batch (all text-level proposals / one document). */
-export function useReviewDecideFiltered() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (args: {
-      libraryRoot: string
-      filter: { kind?: ReviewKind; docId?: string; targetKind?: string }
-      action: ReviewAction
-      reason?: string
-    }) =>
-      reviewDecideFiltered(
-        args.libraryRoot,
-        args.filter,
-        args.action,
-        args.reason ?? '',
-      ),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: queryKeys.review.all })
-    },
-  })
-}
-
-/** Empty the entire review center and refresh the queue + stats. */
-export function useReviewClearAll() {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (libraryRoot: string) => reviewClear(libraryRoot),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: queryKeys.review.all })
-    },
   })
 }
 

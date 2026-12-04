@@ -124,7 +124,7 @@ def _parse_smiles(smiles: str) -> Any | None:
     """Parse *smiles* with RDKit, returning ``None`` when it is invalid."""
     try:
         return Chem.MolFromSmiles(smiles)
-    except Exception:
+    except Exception:  # noqa: BLE001 - RDKit parse guard returns None
         return None
 
 
@@ -300,7 +300,7 @@ def verify_name_substructure(molecule: Molecule) -> bool:
                 continue
             try:
                 pattern = Chem.MolFromSmiles(substructure)
-            except Exception:
+            except Exception:  # noqa: BLE001 - invalid substructure pattern skips the candidate
                 continue
             if pattern is None:
                 continue

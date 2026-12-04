@@ -158,10 +158,10 @@ class PageDetector:
         roi_inputs: list[Image.Image] = []
         roi_meta: list[tuple[int, int, int, int]] = []
         for x0, y0_ll, x1, y1_ll in figure_bboxes:
-            px1 = int(round(x0 * scale_x_px))
-            py1_top = int(round((height_pt - y1_ll) * scale_y_px))
-            px2 = int(round(x1 * scale_x_px))
-            py2_bot = int(round((height_pt - y0_ll) * scale_y_px))
+            px1 = round(x0 * scale_x_px)
+            py1_top = round((height_pt - y1_ll) * scale_y_px)
+            px2 = round(x1 * scale_x_px)
+            py2_bot = round((height_pt - y0_ll) * scale_y_px)
             if px2 <= px1 or py2_bot <= py1_top:
                 continue
             roi_inputs.append(image.crop((px1, py1_top, px2, py2_bot)))

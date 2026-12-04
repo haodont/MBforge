@@ -1,52 +1,42 @@
-"""Library API router — unified document library.
+"""Library API router — unified document library reads.
 
-Prefix: /api/v1/library. Thin HTTP shell: validation, streaming transport,
-and async wrapping only; persistence and artifact reads live in
-:mod:`mbforge.service.use_cases.documents.library`.
+Prefix: /api/v1/library. Thin HTTP shell: validation and async wrapping only;
+persistence and artifact reads live in
+:mod:`mbforge.service.use_cases.documents.library`. The browser has two library
+writes here: the confirmed per-document delete and the PDF import that the
+workspace button posts (file bytes cannot travel through the JSON capability
+body). Everything else that mutates the library is a capability or a CLI
+operation.
 """
 
 from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import APIRouter, Form, Query, UploadFile
+from fastapi import APIRouter, File, Form, Query, UploadFile
 from fastapi.responses import FileResponse, PlainTextResponse, Response
 
 from mbforge.api.http._path_utils import (
     resolve_library_root,
     validate_doc_id,
 )
+from mbforge.api.http._pdf_upload import save_pdf_upload
 from mbforge.domain.evidence_kind import category_of
-from mbforge.foundation.config import update_settings
-from mbforge.foundation.errors import (
-    FileAccessError,
-    MBForgeError,
-    NotFoundError,
-    ValidationError,
-)
-from mbforge.foundation.layout import (
-    resolve_library_root_candidate,
-    sanitize_upload_filename,
-)
+from mbforge.foundation.errors import NotFoundError, ValidationError
 from mbforge.service.dto.library import (
-    MAX_EVIDENCE_RESOLVE_IDS,
     EvidenceLocationResponse,
-    LibraryConfigureRequest,
-    LibraryConfigureResponse,
     LibraryDeleteDocumentsRequest,
     LibraryDeleteDocumentsResponse,
     LibraryDocumentsResponse,
     LibraryEvidenceItem,
-    LibraryEvidenceResolveRequest,
-    LibraryImportResponse,
+    LibraryImportDocumentResponse,
     LibraryListDocumentsRequest,
-    LibraryMoleculeEvidenceUpdateRequest,
-    LibraryMoleculeEvidenceUpdateResponse,
     LibraryStatus,
 )
+from mbforge.service.use_cases.documents import importing, source_evidence
 from mbforge.service.use_cases.documents import library as library_service
-from mbforge.service.use_cases.documents import source_evidence
 from mbforge.service.use_cases.pipeline import ingest
 
 router = APIRouter()
@@ -62,11 +52,6 @@ def _resolve_library_root(body: dict | None = None) -> str:
     """
     explicit = (body or {}).get("library_root", "")
     return str(resolve_library_root(explicit or None))
-
-
-class _MissingUploadError(MBForgeError):
-    status_code = 400
-    error_code = "missing_upload"
 
 
 @router.get("/status")
@@ -91,65 +76,6 @@ async def library_status() -> LibraryStatus:
     return LibraryStatus(configured=configured, root=root, doc_count=doc_count)
 
 
-@router.post("/import")
-async def library_import(
-    file: UploadFile | None = None,
-    title: str = Form(""),
-) -> LibraryImportResponse:
-    """Import a PDF (or other document) and start processing it.
-
-    The request body is consumed in 1 MiB chunks and written to a temp file
-    under an OS temp file so the server never buffers the full
-    payload in memory. As soon as the running byte total exceeds
-    ``MAX_UPLOAD_BYTES`` the handler aborts the stream, removes the temp
-    file, and raises ``UploadTooLargeError`` (HTTP 413).
-
-    A successful import is enqueued for pipeline processing right away (unless
-    ``ingest.auto_enqueue_on_import`` is disabled), so the document only
-    becomes visible in the workspace listing once its run reaches a terminal
-    status. The returned ``run_id`` identifies that run.
-    """
-    if file is None:
-        raise _MissingUploadError(
-            "No file provided", detail="multipart file field is required"
-        )
-    root = _resolve_library_root()
-
-    # Validate filename before reading potentially malicious payloads.
-    safe_name = sanitize_upload_filename(file.filename or "")
-
-    try:
-        await asyncio.to_thread(library_service.ensure_writable_root, root)
-    except OSError as e:
-        raise FileAccessError("Cannot access library directory", detail=str(e)) from e
-
-    store = library_service.LibraryStore.get(root)
-
-    total = 0
-    tmp_path: Path | None = None
-    try:
-        tmp_path = await asyncio.to_thread(library_service.create_upload_tmpfile, root)
-        with tmp_path.open("wb") as tmp:
-            while chunk := await file.read(1 << 20):  # 1 MiB
-                total += len(chunk)
-                if total > library_service.MAX_UPLOAD_BYTES:
-                    raise library_service.UploadTooLargeError(
-                        f"Upload exceeds {library_service.MAX_UPLOAD_BYTES} bytes",
-                        detail=safe_name,
-                    )
-                await asyncio.to_thread(tmp.write, chunk)
-            await asyncio.to_thread(tmp.flush)
-        doc = await asyncio.to_thread(
-            library_service.add_uploaded_file, store, tmp_path, safe_name, title
-        )
-    finally:
-        if tmp_path is not None:
-            await asyncio.to_thread(tmp_path.unlink, missing_ok=True)
-
-    run_id = await ingest.auto_enqueue_on_import(root, doc.doc_id)
-    return LibraryImportResponse(document=doc.to_dict(), run_id=run_id)
-
-
 @router.post("/documents")
 async def library_list_documents(
     body: LibraryListDocumentsRequest,
@@ -161,15 +87,46 @@ async def library_list_documents(
     return LibraryDocumentsResponse(documents=[d.to_dict() for d in docs])
 
 
-@router.post("/documents/delete")
-async def library_delete_documents(
-    body: LibraryDeleteDocumentsRequest,
-) -> LibraryDeleteDocumentsResponse:
-    """Delete every document in ``doc_ids`` in one request."""
-    root = _resolve_library_root(body.model_dump() if body.library_root else None)
-    store = library_service.LibraryStore.get(root)
-    deleted = await asyncio.to_thread(store.delete_documents, body.doc_ids)
-    return LibraryDeleteDocumentsResponse(deleted=deleted)
+@router.post("/documents/import", response_model=LibraryImportDocumentResponse)
+async def library_import_document(
+    file: Annotated[UploadFile, File(description="PDF document")],
+    library_root: str = Form(""),
+    title: str = Form("", max_length=512),
+) -> LibraryImportDocumentResponse:
+    """Register an uploaded PDF and queue its Extract -> Markdown -> Patent run.
+
+    This is the workspace Import button's transport: the browser holds file
+    bytes, which the JSON capability body cannot carry. The agent's
+    ``import_pdf`` capability imports a path already inside the library; both
+    call :mod:`mbforge.service.use_cases.documents.importing`, so registration
+    and the enqueue decision have one implementation. The SAR surface stays
+    read-only (`GET /api/v1/sar/{doc_id}/csv`).
+
+    The upload is streamed to ``.mbforge/uploads`` and validated as a PDF; the
+    store then content-addresses it into ``storage/{doc_id}/`` (identical bytes
+    deduplicate to the existing document). Enqueueing honors
+    ``ingest.auto_enqueue_on_import``: with it disabled the document is still
+    registered and ``job_id`` is null.
+    """
+    root = str(resolve_library_root(library_root or None))
+    upload_path, filename = await save_pdf_upload(file, root)
+    try:
+        imported = await importing.import_uploaded_file(
+            root,
+            upload_path,
+            filename,
+            title.strip() or Path(filename).stem,
+        )
+        return LibraryImportDocumentResponse(
+            doc_id=imported.doc_id,
+            title=imported.title,
+            file_name=imported.file_name,
+            status=imported.status,
+            job_id=imported.job_id,
+        )
+    finally:
+        await file.close()
+        await asyncio.to_thread(upload_path.unlink, missing_ok=True)
 
 
 @router.get("/documents/{doc_id}/file")
@@ -178,6 +135,7 @@ async def library_get_document_file(
     doc_id: str, library_root: str | None = None
 ) -> FileResponse:
     """Stream the original PDF bytes for a library document."""
+    validate_doc_id(doc_id)
     root = _resolve_library_root(
         {"library_root": library_root} if library_root else None
     )
@@ -195,6 +153,7 @@ async def library_get_document_file(
 async def library_get_markdown(
     doc_id: str, library_root: str | None = None
 ) -> PlainTextResponse:
+    validate_doc_id(doc_id)
     root = _resolve_library_root(
         {"library_root": library_root} if library_root else None
     )
@@ -205,6 +164,7 @@ async def library_get_markdown(
 @router.get("/documents/{doc_id}/report")
 async def library_get_report(doc_id: str, library_root: str | None = None) -> Response:
     """Return the pipeline report.json for a document."""
+    validate_doc_id(doc_id)
     root = _resolve_library_root(
         {"library_root": library_root} if library_root else None
     )
@@ -219,6 +179,7 @@ async def library_get_patent_facts(
     doc_id: str, library_root: str | None = None
 ) -> Response:
     """Return the Patent-stage facts for a document."""
+    validate_doc_id(doc_id)
     root = _resolve_library_root(
         {"library_root": library_root} if library_root else None
     )
@@ -276,6 +237,31 @@ async def library_resolve_document_evidence(
     )
 
 
+@router.post("/documents/delete", response_model=LibraryDeleteDocumentsResponse)
+async def library_delete_documents(
+    body: LibraryDeleteDocumentsRequest,
+) -> LibraryDeleteDocumentsResponse:
+    """Delete documents: stored PDF, artifacts, SQL rows and their jobs.
+
+    A live job is cancelled first — deleting a document whose worker thread
+    still owns it would let that thread write a half-deleted document back.
+    The browser is the only caller; the confirmation happens there because the
+    readings a document owns are dropped with it and cannot be recovered.
+    """
+    root = str(resolve_library_root(body.library_root))
+    doc_ids = [doc_id for doc_id in dict.fromkeys(body.doc_ids) if doc_id]
+    if not doc_ids:
+        raise ValidationError("doc_ids must not be empty")
+    for doc_id in doc_ids:
+        validate_doc_id(doc_id)
+
+    await ingest.cancel_batch(root, doc_ids)
+    deleted = await asyncio.to_thread(
+        library_service.LibraryStore.get(root).delete_documents, doc_ids
+    )
+    return LibraryDeleteDocumentsResponse(deleted=deleted, doc_ids=doc_ids)
+
+
 @router.get("/evidence/{evidence_id}", response_model=EvidenceLocationResponse)
 async def library_evidence_location(
     evidence_id: str, library_root: str | None = None
@@ -300,55 +286,6 @@ async def library_evidence_location(
     )
 
 
-@router.post(
-    "/documents/{doc_id}/evidence/resolve", response_model=list[LibraryEvidenceItem]
-)
-async def library_resolve_document_evidence_batch(
-    doc_id: str, body: LibraryEvidenceResolveRequest
-) -> list[LibraryEvidenceItem]:
-    """Resolve bounded evidence ids at once, so a viewer never issues N requests.
-
-    Ids outside the document (or unknown ones) are skipped rather than failing the
-    batch: the caller asked for what it has, and a stale id must not blank the view.
-    """
-    root = str(resolve_library_root(body.library_root))
-    validate_doc_id(doc_id)
-    items: list[LibraryEvidenceItem] = []
-    for evidence_id in body.evidence_ids[:MAX_EVIDENCE_RESOLVE_IDS]:
-        evidence = await asyncio.to_thread(source_evidence.resolve, root, evidence_id)
-        if evidence is None or evidence.doc_id != doc_id:
-            continue
-        items.append(
-            LibraryEvidenceItem(
-                **evidence.to_dict(), category=category_of(evidence.kind)
-            )
-        )
-    return items
-
-
-@router.post(
-    "/documents/{doc_id}/evidence/{evidence_id}/molecule",
-    response_model=LibraryMoleculeEvidenceUpdateResponse,
-)
-async def library_update_molecule_evidence(
-    doc_id: str,
-    evidence_id: str,
-    body: LibraryMoleculeEvidenceUpdateRequest,
-) -> LibraryMoleculeEvidenceUpdateResponse:
-    """Overwrite editable molecule metadata in its canonical SQL evidence row."""
-    root = _resolve_library_root(body.model_dump() if body.library_root else None)
-    validate_doc_id(doc_id)
-    updated_id = await asyncio.to_thread(
-        source_evidence.update_molecule,
-        root,
-        doc_id,
-        evidence_id,
-        body.name,
-        body.smiles,
-    )
-    return LibraryMoleculeEvidenceUpdateResponse(evidence_id=updated_id)
-
-
 @router.get("/documents/{doc_id}/crop")
 async def library_get_crop(
     doc_id: str, rel_path: str, library_root: str | None = None
@@ -365,24 +302,3 @@ async def library_get_crop(
         library_service.resolve_crop_path, root, doc_id, rel_path
     )
     return FileResponse(str(target_path), media_type="image/png")
-
-
-@router.post("/configure")
-async def library_configure(body: LibraryConfigureRequest) -> LibraryConfigureResponse:
-    """Configure the library root directory."""
-    if not body.root:
-        raise ValidationError("root is required")
-    root = resolve_library_root_candidate(body.root)
-    layout = library_service.LibraryLayout(root)
-
-    def _ensure_writable() -> None:
-        layout.ensure_library_root()
-        layout.write_test_path.write_text("ok")
-        layout.write_test_path.unlink()
-
-    try:
-        await asyncio.to_thread(_ensure_writable)
-    except OSError as e:
-        raise FileAccessError("Directory not writable", detail=str(e)) from e
-    await asyncio.to_thread(update_settings, {"library_root": str(root)})
-    return LibraryConfigureResponse(root=str(root))

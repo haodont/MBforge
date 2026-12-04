@@ -1,4 +1,4 @@
-"""Unit tests for coreference label normalization.
+"""Unit tests for label normalization.
 
 The extractor upstream produces labels in many OCR-derived forms:
 
@@ -8,7 +8,7 @@ The extractor upstream produces labels in many OCR-derived forms:
 - "3a", "12b" — example/compound numbering
 
 Downstream persistence must read a single stable shape
-``raw_coref_label`` / ``normalized_label`` / ``label_kind``. The
+``raw_label`` / ``normalized_label`` / ``label_kind``. The
 mapping lives in ``mbforge.service.pipeline.detection.label_normalization``.
 """
 
@@ -17,7 +17,7 @@ from __future__ import annotations
 from mbforge.service.pipeline.detection.label_normalization import (
     LabelKind,
     NormalizedLabel,
-    normalize_coref_label,
+    normalize_label,
 )
 
 # One row per OCR spelling: (raw, expected kind, expected normalized shape).
@@ -55,7 +55,7 @@ _ATTACHMENT_AND_COMPOUND_LABELS: list[tuple[str, LabelKind, str]] = [
 def test_formula_and_example_designations_keep_raw_and_normalized_shape() -> None:
     """Formula roman numerals are upper-cased; examples keep their designation."""
     for raw, expected_kind, expected_normalized in _FORMULA_AND_EXAMPLE_LABELS:
-        result = normalize_coref_label(raw)
+        result = normalize_label(raw)
         assert result is not None, f"unrecognized label {raw!r}"
         assert isinstance(result, NormalizedLabel), f"{raw!r}"
         assert result.raw == raw, f"{raw!r}"
@@ -66,7 +66,7 @@ def test_formula_and_example_designations_keep_raw_and_normalized_shape() -> Non
 def test_attachment_and_compound_labels_normalize_to_the_stable_shape() -> None:
     """R-groups/rings drop subscripts and spaces; compounds share one key."""
     for raw, expected_kind, expected_normalized in _ATTACHMENT_AND_COMPOUND_LABELS:
-        result = normalize_coref_label(raw)
+        result = normalize_label(raw)
         assert result is not None, f"unrecognized label {raw!r}"
         assert result.raw == raw, f"{raw!r}"
         assert result.kind is expected_kind, f"kind of {raw!r}"
@@ -74,6 +74,6 @@ def test_attachment_and_compound_labels_normalize_to_the_stable_shape() -> None:
 
 
 def test_unknown_labels_are_not_mapped() -> None:
-    """Blank, punctuation-only and bare-word labels carry no coreference key."""
+    """Blank, punctuation-only and bare-word labels carry no label key."""
     for raw in ("", "   ", "???", "single"):
-        assert normalize_coref_label(raw) is None, f"unexpectedly mapped {raw!r}"
+        assert normalize_label(raw) is None, f"unexpectedly mapped {raw!r}"

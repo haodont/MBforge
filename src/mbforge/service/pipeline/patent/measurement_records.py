@@ -83,7 +83,6 @@ def _assay_scope(method: Mapping[str, Any] | None) -> dict[str, str | None]:
 def measurement_records(
     *,
     doc_id: str,
-    run_id: str | None,
     measurements: Sequence[Mapping[str, Any]],
     assay_methods: Sequence[Mapping[str, Any]] = (),
 ) -> list[MeasurementRecord]:
@@ -186,7 +185,6 @@ def measurement_records(
                 evidence_grade="measured",
                 review_status="pending",
                 linking_status=linking,
-                run_id=run_id,
             )
         )
         seen.add(measurement_id)

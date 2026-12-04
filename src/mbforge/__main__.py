@@ -7,14 +7,16 @@ is exported.
 """
 
 import argparse
+import asyncio
 import os
 import socket
 import sys
+import tempfile
+import time
 from collections.abc import Sequence
+from pathlib import Path
 
 from mbforge.foundation.logger import get_logger
-
-logger = get_logger("mbforge.__main__")
 
 
 def _port_in_use(host: str, port: int) -> bool:
@@ -30,48 +32,33 @@ def _port_in_use(host: str, port: int) -> bool:
 
 
 def _replace_existing(host: str, port: int) -> None:
-    """Use the process governance layer to find and reap blocking orphans.
+    """Warn when the port is already held; never kill another process here.
 
-    This replaces the old ``_close_existing_listener`` which killed *any*
-    python.exe on the target port. Now we only terminate processes that pass
-    the strict A1-A5/B1-B2 criteria (registry-confirmed MBForge instances
-    holding the queue lock or listening on our port).
+    Process ownership lives in the CLI's ``backend.json``: the launcher stops
+    only a backend it started (or an explicitly identified stale listener)
+    before spawning this process. A blind port kill here could terminate a
+    developer's dev server or an unrelated service.
     """
-    from mbforge.foundation.config import load_global_config
-    from mbforge.server.process import find_orphans, reap
-
-    cfg = load_global_config()
-    library_root = cfg.library_root
-    if library_root is None:
-        logger.warning(
-            "No library root configured; cannot auto-reap orphans for port %d", port
+    if _port_in_use(host, port):
+        get_logger("mbforge.__main__").warning(
+            "Port %d is already in use; refusing to stop the listener from the "
+            "server process. Stop it through lifecycle_control or the CLI.",
+            port,
         )
-        return
-
-    orphans = find_orphans(library_root, port)
-    blocking = [o for o in orphans if o.blocking]
-
-    if not blocking:
-        logger.info("No blocking orphans found for port %d", port)
-        return
-
-    logger.info("Reaping %d blocking orphan(s) for port %d...", len(blocking), port)
-    for candidate in blocking:
-        result = reap(candidate, dry_run=False, grace=5.0)
-        logger.info("  PID %d: %s — %s", candidate.pid, result.action, result.reason)
+    else:
+        get_logger("mbforge.__main__").info(
+            "No blocking listener found for port %d", port
+        )
 
 
 def _run_doctor(options) -> None:
-    """Run the diagnostic doctor command."""
+    """Report the library lock, port state and database file without touching them."""
     import json as _json
 
     from mbforge.foundation.config import load_global_config
-    from mbforge.server.process import (
-        ProcessRegistry,
-        find_orphans,
-        port_listeners,
-        read_lock_holder,
-    )
+    from mbforge.foundation.layout import LibraryLayout
+    from mbforge.server.ingest.worker import is_library_locked
+    from mbforge.server.process.filelock import read_lock_holder
 
     library_root = options.library_root
     if library_root is None:
@@ -82,130 +69,299 @@ def _run_doctor(options) -> None:
         sys.exit(1)
 
     port = options.port
-    registry = ProcessRegistry.get(library_root)
-
-    # Gather diagnostics
-    lock_holder = read_lock_holder(library_root)
-    listeners = port_listeners(port)
-    orphans = find_orphans(library_root, port)
-
-    registered = registry.all_identities()
-    stale = registry.sweep_stale()
-
-    output = {
+    holder = read_lock_holder(library_root)
+    payload = {
         "library_root": str(library_root),
         "port": port,
-        "lock_holder": {
-            "pid": lock_holder.pid if lock_holder else None,
-            "host": lock_holder.host if lock_holder else None,
-            "role": lock_holder.role if lock_holder else None,
-            "legacy": lock_holder.legacy if lock_holder else None,
-        }
-        if lock_holder
-        else None,
-        "port_listeners": listeners,
-        "registered_processes": [
+        "port_in_use": _port_in_use("127.0.0.1", port),
+        "locked": is_library_locked(library_root),
+        "lock_holder": (
             {
-                "pid": r.pid,
-                "ppid": r.ppid,
-                "role": r.role,
-                "heartbeat_at": r.heartbeat_at,
-                "alive": _pid_alive_simple(r.pid),
+                "pid": holder.pid,
+                "host": holder.host,
+                "role": holder.role,
+                "legacy": holder.legacy,
             }
-            for r in registered
-        ],
-        "stale_removed": [{"pid": s.pid, "role": s.role} for s in stale],
-        "orphans": [
-            {
-                "pid": o.pid,
-                "confidence": o.confidence,
-                "blocking": o.blocking,
-                "reason": o.reason,
-                "cmdline": o.identity.cmdline[:200],
-            }
-            for o in orphans
-        ],
+            if holder
+            else None
+        ),
+        "database": str(LibraryLayout(library_root).database_path),
     }
 
     if options.json:
-        print(_json.dumps(output, indent=2))
+        print(_json.dumps(payload, indent=2))
         return
 
-    # Human-readable output
     print(f"Library root: {library_root}")
-    print(f"Port to check: {port}")
-    print()
-
-    if lock_holder:
-        status = (
-            "LEGACY (unknown owner)" if lock_holder.legacy else f"PID {lock_holder.pid}"
-        )
+    print(f"Port to check: {port} ({'in use' if payload['port_in_use'] else 'free'})")
+    print(f"Library lock: {'held' if payload['locked'] else 'free'}")
+    if holder:
+        print(f"Lock holder: PID {holder.pid} (role={holder.role}, host={holder.host})")
+    print(f"Database: {payload['database']}")
+    if options.fix:
         print(
-            f"Lock holder: {status} (role={lock_holder.role}, host={lock_holder.host})"
+            "Orphan reaping is removed: process ownership is recorded in the "
+            "CLI's backend.json; use lifecycle_control to stop a backend."
         )
-    else:
-        print("Lock holder: none (file does not exist)")
-
-    if listeners:
-        print(f"Port {port} listeners: PIDs {listeners}")
-    else:
-        print(f"Port {port}: free")
-
-    print()
-    print(f"Registered processes: {len(registered)}")
-    for r in registered:
-        alive = "alive" if _pid_alive_simple(r.pid) else "dead"
-        print(f"  PID {r.pid} role={r.role} ppid={r.ppid} [{alive}]")
-
-    if stale:
-        print(f"\nStale entries removed: {[s.pid for s in stale]}")
-
-    print()
-    blocking = [o for o in orphans if o.blocking]
-    non_blocking = [o for o in orphans if not o.blocking]
-
-    if blocking:
-        print(f"Blocking orphans ({len(blocking)}):")
-        for o in blocking:
-            print(f"  PID {o.pid} [{o.confidence}] {o.reason}")
-            print(f"    cmdline: {o.identity.cmdline[:160]}")
-    else:
-        print("No blocking orphans.")
-
-    if non_blocking:
-        print(f"\nNon-blocking orphans ({len(non_blocking)}, report only):")
-        for o in non_blocking:
-            print(f"  PID {o.pid} [{o.confidence}] {o.reason}")
-
-    if options.fix and blocking:
-        print("\nReaping blocking orphans...")
-        from mbforge.server.process import reap
-
-        for o in blocking:
-            result = reap(o, dry_run=False, grace=5.0)
-            print(f"  PID {o.pid}: {result.action} — {result.reason}")
-    elif options.fix and not blocking:
-        print("\nNo blocking orphans to reap.")
 
 
-def _pid_alive_simple(pid: int) -> bool:
-    """Quick liveness check without importing the full process module."""
-    import os
+def _run_cleanup(options) -> None:
+    """Remove rows whose document is no longer in the registry."""
+    import json as _json
+
+    from mbforge.db.sqlite.database import DatabaseManager
+    from mbforge.db.sqlite.orphans import reap_orphaned_document_data
+    from mbforge.foundation.config import load_global_config
+
+    library_root = options.library_root or load_global_config().library_root
+    if library_root is None:
+        print("Error: no library root configured. Use --library-root.", file=sys.stderr)
+        sys.exit(1)
+    root = Path(library_root).expanduser().resolve()
+    db = DatabaseManager.get(str(root))
+    db.initialize()
+    with db.connection() as conn:
+        counts = reap_orphaned_document_data(conn)
+    removed = {table: count for table, count in counts.items() if count}
+
+    if options.json:
+        print(_json.dumps({"library_root": str(root), "removed": removed}, indent=2))
+        return
+    if not removed:
+        print(f"No orphaned rows in {root}")
+        return
+    print(f"Removed orphaned rows from {root}:")
+    for table, count in sorted(removed.items()):
+        print(f"  {table}: {count}")
+
+
+def _default_sar_output(input_path: str) -> str:
+    source = Path(input_path).expanduser()
+    return str(source.with_name(f"{source.stem}-sar.csv"))
+
+
+def _write_sar_output(destination: str, content: bytes, *, force: bool) -> None:
+    """Write one CSV atomically."""
+    target = Path(destination).expanduser()
+    if target.exists() and not force:
+        raise FileExistsError(f"output already exists: {target} (use --force)")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(
+        prefix=f".{target.name}.", suffix=".tmp", dir=target.parent
+    )
+    temp_path = Path(temporary)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+        if target.exists() and not force:
+            raise FileExistsError(f"output already exists: {target} (use --force)")
+        os.replace(temp_path, target)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+async def _wait_for_ingest(
+    library_root: str, doc_id: str, job_id: str | None, timeout_seconds: int
+) -> str:
+    """Poll the durable job row until it reaches a terminal status."""
+    if job_id is None:
+        return "done"
+    from mbforge.service.use_cases.pipeline import ingest
+
+    deadline = time.monotonic() + timeout_seconds
+    status = "pending"
+    while True:
+        current = await asyncio.to_thread(
+            ingest.fetch_doc_status, library_root, doc_id, job_id
+        )
+        if current:
+            status = current
+            if current in {"done", "failed", "cancelled"}:
+                return current
+        if time.monotonic() >= deadline:
+            return status
+        await asyncio.sleep(1)
+
+
+def _conversion_paths(
+    input_path: str, output_path: str, *, force: bool, timeout_seconds: int
+) -> tuple[Path, Path] | None:
+    """Validate the file contract before any runtime or model import."""
+    source = Path(input_path).expanduser()
+    if not source.is_file():
+        print(f"error: input PDF not found: {source}", file=sys.stderr)
+        return None
+    if source.suffix.lower() != ".pdf":
+        print(f"error: input must be a .pdf: {source}", file=sys.stderr)
+        return None
+    if output_path == "-":
+        print("error: -o - is not supported; pass a file path", file=sys.stderr)
+        return None
+    destination = Path(output_path).expanduser()
+    if destination.exists() and not force:
+        print(
+            f"error: output already exists: {destination} (use --force)",
+            file=sys.stderr,
+        )
+        return None
+    if destination.resolve() == source.resolve():
+        print("error: output must differ from the input PDF", file=sys.stderr)
+        return None
+    if timeout_seconds < 0:
+        print("error: --timeout must be >= 0", file=sys.stderr)
+        return None
+    return source, destination
+
+
+def _run_pdf_to_csv(
+    *,
+    input_path: str,
+    output_path: str,
+    library_root: str | None,
+    metric: str,
+    target: str,
+    include_unmeasured: bool,
+    timeout_seconds: int,
+    force: bool,
+) -> int:
+    """Run one PDF through the normal queue and write its SAR CSV.
+
+    The CLI uses the same composition root and durable worker as the server.
+    If a server already owns the library lock, its worker claims the enqueued
+    job; this process only polls the row, so the command works with either a
+    running or stopped web app.
+    """
+    paths = _conversion_paths(
+        input_path,
+        output_path,
+        force=force,
+        timeout_seconds=timeout_seconds,
+    )
+    if paths is None:
+        return 2
+    source, _destination = paths
+
+    from mbforge.db.sqlite.database import DatabaseManager
+    from mbforge.db.sqlite.repositories import create_repositories
+    from mbforge.foundation.config import load_global_config
+    from mbforge.foundation.errors import MBForgeError
+    from mbforge.foundation.paths import SOURCE_ROOT
+    from mbforge.server.ingest import worker
+    from mbforge.server.runtime_provider import create_runtime_provider
+    from mbforge.service.pipeline.runtime import create_pipeline_runtime
+    from mbforge.service.ports import (
+        configure_pipeline_runtime,
+        configure_repository_factory,
+        configure_runtime_provider,
+    )
+    from mbforge.service.use_cases.documents.library import LibraryStore
+    from mbforge.service.use_cases.documents.sar_export import build_sar_csv
+    from mbforge.service.use_cases.pipeline import ingest
+
+    configure_repository_factory(create_repositories)
+    configure_runtime_provider(create_runtime_provider())
+    configure_pipeline_runtime(create_pipeline_runtime())
+
+    configured = load_global_config().library_root
+    root = str(
+        Path(library_root).expanduser().resolve()
+        if library_root
+        else Path(configured).expanduser().resolve()
+        if configured
+        else (Path(SOURCE_ROOT) / "library").resolve()
+    )
+    Path(root).mkdir(parents=True, exist_ok=True)
+
+    async def _convert():
+        DatabaseManager.get(root).initialize()
+        try:
+            document = await asyncio.to_thread(
+                LibraryStore.get(root).add_document, source
+            )
+            job_id = await asyncio.to_thread(
+                ingest.current_job_id, root, document.doc_id
+            )
+            if document.status != "ready":
+                active = await asyncio.to_thread(
+                    ingest.active_job_id, root, document.doc_id
+                )
+                if active is not None:
+                    job_id = active
+                else:
+                    enqueued = await ingest.enqueue(root, document.doc_id)
+                    job_id = enqueued.job_id
+                print(
+                    f"queued {document.doc_id} (job {job_id}); waiting...",
+                    file=sys.stderr,
+                )
+                status = await _wait_for_ingest(
+                    root, document.doc_id, job_id, timeout_seconds
+                )
+                if status in {"failed", "cancelled"}:
+                    logs = await asyncio.to_thread(
+                        ingest.fetch_doc_logs, root, document.doc_id, 20
+                    )
+                    print(
+                        f"error: pipeline {status} for {document.doc_id}",
+                        file=sys.stderr,
+                    )
+                    for row in logs[-10:]:
+                        print(f"  {row.get('message', '')}", file=sys.stderr)
+                    return 1
+                if status not in {"done", "failed", "cancelled"}:
+                    print(
+                        f"error: timed out with job {job_id} still {status}; "
+                        "run the command again after it finishes",
+                        file=sys.stderr,
+                    )
+                    return 1
+            result = await asyncio.to_thread(
+                build_sar_csv,
+                root,
+                document.doc_id,
+                metric=metric,
+                target=target,
+                include_unmeasured=include_unmeasured,
+            )
+            _write_sar_output(output_path, result.content, force=force)
+            print(
+                f"wrote {result.row_count} rows / {result.molecule_count} molecules "
+                f"({result.unmeasured} unmeasured) to {output_path}",
+                file=sys.stderr,
+            )
+            return 0
+        finally:
+            worker.stop_queue_worker(root)
+            try:
+                from mbforge.server.process import orchestrate_shutdown
+
+                await orchestrate_shutdown(timeout=30.0)
+            except Exception:  # noqa: BLE001 - process exit is the final cleanup
+                pass
 
     try:
-        os.kill(pid, 0)
-        return True
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
+        return asyncio.run(_convert())
+    except KeyboardInterrupt:
+        print("interrupted", file=sys.stderr)
+        return 130
+    except FileExistsError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 2
+    except MBForgeError as exc:
+        print(f"error: {exc.message}", file=sys.stderr)
+        return 1
+    except (OSError, RuntimeError, ValueError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
 
 
-def main(argv: Sequence[str] | None = None) -> None:
+def main(argv: Sequence[str] | None = None) -> int | None:
     """Start the MBForge web application or run a diagnostic command."""
     from mbforge.foundation.paths import DEFAULT_BACKEND_PORT
 
-    parser = argparse.ArgumentParser(description="Start the MBForge web application.")
+    parser = argparse.ArgumentParser(
+        description="Start MBForge, or convert a PDF to a SAR CSV with -i/-o."
+    )
     subparsers = parser.add_subparsers(dest="command")
 
     # --- doctor subcommand ---
@@ -213,7 +369,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         "doctor", help="diagnose process, port, and lock state"
     )
     doctor_parser.add_argument(
-        "--fix", action="store_true", help="automatically reap blocking orphans"
+        "--fix", action="store_true", help="legacy flag; reports the CLI stop path"
     )
     doctor_parser.add_argument(
         "--json", action="store_true", help="output results as JSON"
@@ -230,6 +386,20 @@ def main(argv: Sequence[str] | None = None) -> None:
         help="port to check for listeners",
     )
 
+    # --- cleanup subcommand ---
+    cleanup_parser = subparsers.add_parser(
+        "cleanup",
+        help="remove rows left behind by an earlier document delete",
+    )
+    cleanup_parser.add_argument(
+        "--library-root",
+        default=None,
+        help="library root to clean (defaults to configured root)",
+    )
+    cleanup_parser.add_argument(
+        "--json", action="store_true", help="output results as JSON"
+    )
+
     # --- legacy positional args (start server) ---
     parser.add_argument("--host", default=os.environ.get("MBFORGE_HOST", "127.0.0.1"))
     parser.add_argument(
@@ -244,21 +414,61 @@ def main(argv: Sequence[str] | None = None) -> None:
         "--no-browser", action="store_true", help="disable browser auto-open"
     )
     parser.add_argument(
-        "--reload",
-        action="store_true",
-        help="reload the application when Python source files change",
-    )
-    parser.add_argument(
         "--replace-existing",
         action="store_true",
-        help="stop an existing local Python listener on the requested port",
+        help="warn when the port is already held (never kills a process)",
+    )
+    parser.add_argument("-i", "--input", help="PDF to convert to a SAR CSV")
+    parser.add_argument(
+        "-o",
+        "--output",
+        help="CSV destination; defaults to <input>-sar.csv",
+    )
+    parser.add_argument(
+        "--library-root", help="library root for import/processing (default: config)"
+    )
+    parser.add_argument("--metric", default="", help="keep only this activity metric")
+    parser.add_argument(
+        "--target", default="", help="keep only readings for this target"
+    )
+    parser.add_argument(
+        "--include-unmeasured",
+        action="store_true",
+        help="emit structures with no reading for the requested metric",
+    )
+    parser.add_argument(
+        "--timeout",
+        type=int,
+        default=1800,
+        help="seconds to wait for extraction (default: 1800; 0 checks once)",
+    )
+    parser.add_argument(
+        "--force", action="store_true", help="overwrite an existing output CSV"
     )
     options = parser.parse_args(list(sys.argv[1:] if argv is None else argv))
 
     # Handle doctor subcommand
     if getattr(options, "command", None) == "doctor":
         _run_doctor(options)
-        return
+        return None
+    if getattr(options, "command", None) == "cleanup":
+        _run_cleanup(options)
+        return None
+
+    if getattr(options, "input", None):
+        output = options.output or _default_sar_output(options.input)
+        return _run_pdf_to_csv(
+            input_path=options.input,
+            output_path=output,
+            library_root=options.library_root,
+            metric=options.metric,
+            target=options.target,
+            include_unmeasured=options.include_unmeasured,
+            timeout_seconds=options.timeout,
+            force=options.force,
+        )
+    if getattr(options, "output", None):
+        parser.error("-o/--output requires -i/--input")
 
     # Legacy server start path
     if not 1 <= options.port <= 65535:
@@ -291,7 +501,9 @@ def main(argv: Sequence[str] | None = None) -> None:
             except Exception as exc:  # noqa: BLE001 — browser open is best-effort
                 # Browsers on headless/CI hosts reject launching; the app still
                 # serves fine, so log instead of raising or silently dropping.
-                logger.warning("Could not auto-open browser: %s", exc)
+                get_logger("mbforge.__main__").warning(
+                    "Could not auto-open browser: %s", exc
+                )
 
         threading.Thread(target=_open, daemon=True).start()
 
@@ -303,6 +515,13 @@ def main(argv: Sequence[str] | None = None) -> None:
             "to stop the existing MBForge process"
         )
 
+    # The in-process agent calls capabilities over loopback; publish the address
+    # the browser actually reached before uvicorn imports the app factory.
+    os.environ.setdefault("MBFORGE_BACKEND_PORT", str(port))
+    os.environ.setdefault(
+        "MBFORGE_BACKEND_HOST", "127.0.0.1" if host == "0.0.0.0" else host
+    )
+
     print(f"MBForge running at http://{host}:{port}", flush=True)
 
     import uvicorn
@@ -311,18 +530,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         "mbforge.server.app:app",
         host=host,
         port=port,
-        reload=options.reload,
-        reload_dirs=["src"] if options.reload else None,
-        # A running pipeline imports modules, which writes ``__pycache__`` under
-        # ``src`` — watched, that reload restarts the server and cancels the very
-        # run that caused it (measured twice on a reingest: "56 changes detected"
-        # then "Pipeline cancelled"). Only real source edits should reload.
-        reload_excludes=(
-            ["*__pycache__*", "*.pyc"] if options.reload else None
-        ),
         log_level="warning",
     )
+    return None
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

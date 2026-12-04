@@ -2,6 +2,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 
 import { httpFetch, API_BASE, invokeWithError, registerGlobalErrorHandlers } from '../_utils'
 import { AppError, ErrorCode, Severity } from '@/utils/errors'
+import { showToast } from '@/hooks/useToast'
+
+vi.mock('@/hooks/useToast', () => ({ showToast: vi.fn() }))
 
 describe('invokeWithError', () => {
   it('resolves the wrapped value and re-throws AppErrors unchanged', async () => {
@@ -55,6 +58,27 @@ describe('registerGlobalErrorHandlers', () => {
 
     addSpy.mockRestore()
     removeSpy.mockRestore()
+  })
+
+  it('does not toast the benign ResizeObserver loop notice but still reports a real error', () => {
+    const toasts = vi.mocked(showToast)
+    toasts.mockClear()
+    const listeners: Array<(event: ErrorEvent) => void> = []
+    const addSpy = vi.spyOn(window, 'addEventListener').mockImplementation((type, handler) => {
+      if (type === 'error') listeners.push(handler as (event: ErrorEvent) => void)
+    })
+
+    const cleanup = registerGlobalErrorHandlers()
+
+    listeners[0]({ message: 'ResizeObserver loop completed with undelivered notifications.' } as ErrorEvent)
+    expect(toasts).not.toHaveBeenCalled()
+
+    listeners[0]({ message: 'boom', error: new Error('boom') } as ErrorEvent)
+    expect(toasts).toHaveBeenCalledTimes(1)
+    expect(toasts.mock.calls[0][0]).toContain('boom')
+
+    cleanup()
+    addSpy.mockRestore()
   })
 })
 

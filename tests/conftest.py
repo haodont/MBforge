@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import os
 import shutil
 import tempfile
 from collections.abc import Callable, Iterator
@@ -101,24 +102,52 @@ def patch_config_root(
     return _patch
 
 
+_SCRATCH_ROOT = (
+    Path(
+        os.environ.get("MBFORGE_TEST_TMP", str(Path.cwd() / ".tmp" / "pytest-scratch"))
+    )
+    .expanduser()
+    .resolve()
+)
+
+
+@pytest.fixture(scope="session", autouse=True)
+def _cleanup_stale_scratch() -> Iterator[None]:
+    """Delete scratch trees left by an earlier pytest process.
+
+    Windows can keep a test-owned PDF handle alive until that pytest process
+    exits, so its per-test rmtree leaves an empty shell. Cleaning at the start
+    of the next session keeps those shells bounded instead of accumulating one
+    per test forever.
+    """
+    shutil.rmtree(_SCRATCH_ROOT, ignore_errors=True)
+    for base in (Path.cwd() / ".tmp").glob("mbforge-scratch-*"):
+        if base.is_dir():
+            shutil.rmtree(base, ignore_errors=True)
+    yield
+
+
 @pytest.fixture
 def scratch() -> Iterator[Path]:
-    """Return a unique workspace-local scratch directory.
+    """Return a unique scratch directory under one fixed workspace root.
 
-    pytest's built-in ``tmp_path`` machinery creates directories with
-    restricted ACLs that some sandboxed environments cannot list or remove,
-    and ``tempfile.mkdtemp`` directories are likewise unwritable there. A
-    plain ``mkdir`` directory under ``<repo>/.tmp`` avoids both issues.
+    The checkout's ``.tmp`` directory is the only writable temp location on
+    this host (the OS temp directory denies creation), so keeping one fixed
+    parent avoids thousands of ``mbforge-scratch-*`` siblings. Each test still
+    gets its own child directory; the parent is discarded at the next session
+    start.
     """
     import uuid
 
-    tmp_root = Path.cwd() / ".tmp"
-    tmp_root.mkdir(parents=True, exist_ok=True)
-    base = tmp_root / f"mbforge-scratch-{uuid.uuid4().hex}"
+    base = _SCRATCH_ROOT / f"case-{uuid.uuid4().hex}"
     base.mkdir(parents=True)
     try:
         yield base
     finally:
+        from mbforge.db.sqlite.database import DatabaseManager
+
+        DatabaseManager.close_all()
+        DatabaseManager.get.cache_clear()
         shutil.rmtree(base, ignore_errors=True)
 
 

@@ -25,7 +25,6 @@ class ServicePipelineRuntime:
         doc_id: str = "",
         *,
         stage: str | None = None,
-        run_id: str | None = None,
         task_id: str | None = None,
         on_progress: Any | None = None,
     ) -> Any:
@@ -36,7 +35,6 @@ class ServicePipelineRuntime:
             library_root,
             doc_id,
             stage=stage,
-            run_id=run_id,
             task_id=task_id,
             on_progress=on_progress,
         )

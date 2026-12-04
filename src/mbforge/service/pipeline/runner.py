@@ -1,21 +1,20 @@
-"""Pipeline runner — executes one stage (queue node) per invocation.
+"""Pipeline runner — executes one stage per invocation.
 
 Thin facade over ``pipeline/run/*`` collaborators:
 
 1. ``RunContext`` — per-invocation orchestration state and result assembly.
-2. ``PipelineEventSink`` — event/logging/``ingest_queue`` observability.
+2. ``PipelineEventSink`` — event/logging/``job_logs`` observability.
 3. ``StageRunner`` — executes the single stage named by the claimed node.
 4. ``Finalizer`` — per-node completion and failure/cancellation cleanup.
 
-Stage flow: Extract → Markdown → Patent. The queue admits exactly one
-node at a time per document, so the runner never forks threads. The current
+Stage flow: Extract → Markdown → Patent. A job runs its stages sequentially, so the runner never forks threads. The current
 pipeline ends after Patent, which performs document-local associations and
 persists activity-backed molecules itself; there is no separate global
 linking/persistence stage.
 
 Public symbols (``run_pipeline``, ``cancel_task``, ``is_task_cancelled``,
 ``release_task``, ``PipelineResult``, ``STAGES``, ``_effective_stages``) are
-kept here unchanged for the queue worker, routers and tests.
+kept here unchanged for the job worker, routers and tests.
 """
 
 from __future__ import annotations
@@ -36,10 +35,13 @@ from mbforge.service.pipeline.cancellation import (
     default_registry,
 )
 from mbforge.service.pipeline.composition import effective_stage_names
-from mbforge.service.pipeline.run.context import RunContext
+from mbforge.service.pipeline.run.context import (
+    PipelineResult,
+    ProgressCallback,
+    RunContext,
+)
 from mbforge.service.pipeline.run.events import PipelineEventSink
 from mbforge.service.pipeline.run.finalize import Finalizer
-from mbforge.service.pipeline.run.models import PipelineResult, ProgressCallback
 from mbforge.service.pipeline.run.sequential import StageRunner
 from mbforge.service.pipeline.stage import ORDER as STAGE_REGISTRY_ORDER
 from mbforge.service.pipeline.stage import REGISTRY as STAGE_REGISTRY
@@ -101,21 +103,17 @@ def run_pipeline(
     doc_id: str = "",
     *,
     stage: str | None = None,
-    run_id: str | None = None,
     task_id: str | None = None,
     on_progress: ProgressCallback | None = None,
 ) -> PipelineResult:
-    """Execute exactly one stage — the queue node the worker just claimed.
+    """Execute exactly one stage — the job the worker just claimed.
 
     Args:
         pdf_path: Path to the PDF file
         library_root: Library data directory
         doc_id: Document ID (auto-generated from filename if empty)
         stage: Registered stage name of the claimed node. Required.
-        run_id: The ingestion attempt's run ID, shared by every node of that
-            attempt (minted once at enqueue). When omitted a fresh one is
-            minted — intended only for direct/test callers.
-        task_id: Optional queue task ID for event and cancellation tracking
+        task_id: Optional job id for event and cancellation tracking
         on_progress: Optional pipeline event callback
 
     Returns:
@@ -138,10 +136,9 @@ def run_pipeline(
         root,
         doc_id,
         task_id=task_id,
-        run_id=run_id,
         stage=stage,
     )
-    sink = PipelineEventSink(on_progress, task_id, root, doc_id, run_id=run_id)
+    sink = PipelineEventSink(on_progress, task_id, root, doc_id)
     # Stages report progress through the sink without importing it; the queue
     # log and SSE stream stay the single observability exit.
     run.ctx.progress = sink.progress(stage)
@@ -171,7 +168,15 @@ def run_pipeline(
         # Non-root stages read the artifacts/evidence produced upstream; this
         # also makes a missing source-evidence row a hard pipeline error.
         if dependencies(stage):
-            hydrate_context_from_evidence(run.ctx)
+            stage_executor = next(
+                (candidate for candidate in active_stages if candidate.name == stage),
+                None,
+            )
+            if stage_executor is None:
+                raise ValueError(f"stage {stage!r} is not in the effective composition")
+            hydrate_context_from_evidence(
+                run.ctx, build_pages=stage_executor.needs_pages
+            )
 
         completed_stage = StageRunner(run, sink, active_stages).run_stage(stage)
 

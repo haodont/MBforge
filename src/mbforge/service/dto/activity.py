@@ -5,13 +5,6 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
-class ActivityExportRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    doc_ids: list[str] = Field(min_length=1)
-    library_root: str | None = None
-
-
 class ActivityMolecule(BaseModel):
     """Identity of one structure attributed to a reading."""
 

@@ -22,7 +22,6 @@ from mbforge.service.capabilities.registry import (
     register,
 )
 from mbforge.service.use_cases.documents.binding_candidates import binding_candidates
-from mbforge.service.use_cases.documents.document_refs import short_doc_id
 from mbforge.service.use_cases.documents.library import LibraryStore
 from mbforge.service.use_cases.documents.reading_explanation import (
     explain_reading as explain_one,
@@ -134,12 +133,23 @@ class DesignationBinding(BaseModel):
     attribution: AttributionRef | None = None
 
 
+class TableCellRead(BaseModel):
+    """One stored table-cell OCR read and its recognizer confidence."""
+
+    row: int = 0
+    column: int = 0
+    text: str = ""
+    confidence: float | None = None
+    source: str = ""
+
+
 class TableCell(BaseModel):
-    """A ``[MOL:n]`` placeholder printed in a table cell."""
+    """A table evidence row's molecule tokens and per-cell OCR provenance."""
 
     page: int | None = None
     evidence_id: str = ""
     tokens: list[str] = Field(default_factory=list)
+    cells: list[TableCellRead] = Field(default_factory=list)
 
 
 class ReviewItemRef(BaseModel):
@@ -166,7 +176,6 @@ class BindingSummary(BaseModel):
 
 class GetBindingCandidatesOutput(BaseModel):
     doc_id: str
-    short_id: str
     summary: BindingSummary
     designations: list[DesignationBinding]
     readings: list[ReadingRef]
@@ -321,7 +330,6 @@ async def get_binding_candidates(
     return CapabilityResult(
         data=GetBindingCandidatesOutput(
             doc_id=report["doc_id"],
-            short_id=short_doc_id(report["doc_id"]),
             summary=BindingSummary(**report["summary"]),
             designations=designations,
             readings=[ReadingRef(**row) for row in report["readings"]],
@@ -414,7 +422,9 @@ register(
             "example), the drawings that carry that designation, the compound "
             "entries involved, the reason the dataset reports with its inputs, "
             "and the next step that follows from it. Read-only; it decides "
-            "nothing. Use it before changing a rule or re-extracting."
+            "nothing. Use it before changing a rule or re-extracting. It "
+            "explains one reading only: read query_activities stats for the "
+            "population and explain at most a couple of representative readings."
         ),
         input_model=ExplainReadingInput,
         output_model=ExplainReadingOutput,

@@ -2,7 +2,7 @@
 """Classify extracted table crops into activity / PK / analytical / glossary / other.
 
 The classifier is deterministic and explainable: each crop is turned into text
-with the local table recognizer (SLANet-1M structure + RapidOCR cell text), then
+with the local OpenCV table reader (rule grid or OCR rows + RapidOCR cell text), then
 scored from header metrics, value shapes and explicit negative markers
 (NMR/LC/MS/analytical, reagent/glossary, yield/synthesis). No LLM, no training.
 
@@ -38,7 +38,7 @@ import numpy as np
 from PIL import Image
 
 from mbforge.foundation.inference.ocr import page_text
-from mbforge.foundation.inference.table_slanet import predict_table
+from mbforge.foundation.inference.table_opencv import predict_table
 from mbforge.server.runtime_provider import create_runtime_provider
 from mbforge.service.pipeline.activity.normalization import find_activity_metrics
 from mbforge.service.pipeline.layout.table_html import html_table_to_markdown
@@ -291,7 +291,7 @@ def _paint_white(image, molecule_cells):
     array = np.asarray(image).copy()
     height, width = array.shape[:2]
     for item in molecule_cells:
-        x0, y0, x1, y1 = (int(round(float(value))) for value in item["bbox"])
+        x0, y0, x1, y1 = (round(float(value)) for value in item["bbox"])
         x0, y0 = max(0, x0), max(0, y0)
         x1, y1 = min(width, x1), min(height, y1)
         if x1 > x0 and y1 > y0:
@@ -302,10 +302,10 @@ def _paint_white(image, molecule_cells):
 def ocr_table(image) -> tuple[str, str, int]:
     """Return ``(markdown, source, structure_count)`` for one crop.
 
-    MolDet runs first on the crop; its boxes are handed to SLANet as
-    ``molecule_cells`` so the structure glyphs are blanked before cell OCR and
-    replaced by ``[MOL:n]`` tokens. The table-structure inference still sees the
-    untouched crop. Without MolDet hits this is the plain SLANet path.
+    MolDet runs first on the crop; its boxes are handed to the OpenCV table
+    reader as ``molecule_cells`` so the structure glyphs are blanked before
+    cell OCR and replaced by ``[MOL:n]`` tokens. Without MolDet hits this is
+    the plain text/rule path.
     """
     if ENGINE == "masked_bands":
         molecule_cells = structure_boxes(image)
@@ -319,7 +319,7 @@ def ocr_table(image) -> tuple[str, str, int]:
     html = predict_table(image, molecule_cells=molecule_cells)
     markdown = html_table_to_markdown(html) if html else None
     if markdown:
-        return markdown, "slanet", len(molecule_cells)
+        return markdown, "opencv", len(molecule_cells)
     text = page_text.read_text_in_boxes(
         _paint_white(image, molecule_cells),
         [("full", [0, 0, image.width, image.height])],
@@ -529,7 +529,7 @@ def write_index(
     (out_dir / "activity_index.html").write_text(html, encoding="utf-8")
 
 
-def main() -> None:
+def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--crops-dir", required=True)
     parser.add_argument("--out-dir", required=True)
@@ -545,19 +545,33 @@ def main() -> None:
         help="logical_tables.jsonl: only read activity/pk/activity? fragments",
     )
     parser.add_argument("--limit", type=int, default=None)
-    args = parser.parse_args()
+    return parser.parse_args()
 
-    global MAX_SIDE, ENGINE
-    MAX_SIDE = args.max_side
-    ENGINE = args.engine
-    crops_dir = Path(args.crops_dir).resolve()
-    out_dir = Path(args.out_dir).resolve()
-    out_dir.mkdir(parents=True, exist_ok=True)
+
+def _selected_table_keys(tables_from: str) -> set[tuple[str, int, int]]:
+    selected_keys: set[tuple[str, int, int]] = set()
+    for line in Path(tables_from).read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        row = json.loads(line)
+        if row.get("class") not in {"activity", "pk", "activity?"}:
+            continue
+        for fragment in row.get("fragments") or []:
+            selected_keys.add(
+                (
+                    row["source"],
+                    int(fragment["page"]),
+                    int(fragment["table"]),
+                )
+            )
+    return selected_keys
+
+
+def _load_crops(crops_dir: Path, args: argparse.Namespace) -> list[tuple]:
     manifest = crops_dir / "manifest.jsonl"
     if not manifest.is_file():
         raise SystemExit(f"missing {manifest}")
-
-    crops = []
+    crops: list[tuple] = []
     for line in manifest.read_text(encoding="utf-8").splitlines():
         if not line.strip():
             continue
@@ -569,21 +583,7 @@ def main() -> None:
         allowed = {name.strip() for name in args.sources.split(",") if name.strip()}
         crops = [crop for crop in crops if crop[1] in allowed]
     if args.tables_from:
-        selected_keys = set()
-        for line in Path(args.tables_from).read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            if row.get("class") not in {"activity", "pk", "activity?"}:
-                continue
-            for fragment in row.get("fragments") or []:
-                selected_keys.add(
-                    (
-                        row["source"],
-                        int(fragment["page"]),
-                        int(fragment["table"]),
-                    )
-                )
+        selected_keys = _selected_table_keys(args.tables_from)
         crops = [
             crop
             for crop in crops
@@ -591,38 +591,54 @@ def main() -> None:
         ]
     if args.limit is not None:
         crops = crops[: args.limit]
-    print(f"{len(crops)} crops to classify", flush=True)
+    return crops
 
-    started = time.perf_counter()
-    shard_paths: list[Path] = []
-    if args.workers > 1:
+
+def _run_crops(crops: list[tuple], workers: int) -> list[dict]:
+    if workers > 1:
         executor = ProcessPoolExecutor(
-            max_workers=args.workers,
+            max_workers=workers,
             mp_context=get_context("spawn"),
             initializer=worker_init,
         )
         with executor:
             futures = [executor.submit(worker_task, task) for task in crops]
-            results = []
+            results: list[dict] = []
             for position, future in enumerate(as_completed(futures), start=1):
                 results.append(future.result())
                 if position % 100 == 0:
                     print(f"  {position}/{len(crops)}", flush=True)
-    else:
-        worker_init()
-        results = []
-        for position, task in enumerate(crops, start=1):
-            results.append(worker_task(task))
-            if position % 100 == 0:
-                print(f"  {position}/{len(crops)}", flush=True)
+        return results
+    worker_init()
+    results = []
+    for position, task in enumerate(crops, start=1):
+        results.append(worker_task(task))
+        if position % 100 == 0:
+            print(f"  {position}/{len(crops)}", flush=True)
+    return results
+
+
+def main() -> None:
+    args = _parse_args()
+
+    global MAX_SIDE, ENGINE
+    MAX_SIDE = args.max_side
+    ENGINE = args.engine
+    crops_dir = Path(args.crops_dir).resolve()
+    out_dir = Path(args.out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    crops = _load_crops(crops_dir, args)
+    print(f"{len(crops)} crops to classify", flush=True)
+
+    started = time.perf_counter()
+    results = _run_crops(crops, args.workers)
 
     # One shard keeps the merge path identical for 1 and N workers.
     shard = out_dir / "all_classes.shard.jsonl"
     with shard.open("w", encoding="utf-8") as handle:
         for row in results:
             handle.write(json.dumps(row, ensure_ascii=False) + "\n")
-    shard_paths = [shard]
-    merge_results(out_dir, shard_paths, crops_dir)
+    merge_results(out_dir, [shard], crops_dir)
     print(f"finished in {time.perf_counter() - started:.1f}s -> {out_dir}", flush=True)
 
 

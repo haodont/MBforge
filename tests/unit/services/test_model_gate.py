@@ -133,7 +133,6 @@ def test_required_model_set_is_the_extract_dependency_set() -> None:
         "moldet",
         "molparser",
         "hiro_layout",
-        "slanet_table",
     )
     # The port the gate reads through must expose exactly this set.
     assert (

@@ -25,8 +25,6 @@ class ResourceResolver(Protocol):
 
     def get_molparser_path(self) -> Path | None: ...
 
-    def get_slanet_path(self) -> Path | None: ...
-
     def resolve_model_for_backend(
         self, model_id: str, subpath: str | None = None
     ) -> Path | None: ...
@@ -38,9 +36,6 @@ class _NullResolver:
     """Local-only resolver: nothing is resolved and nothing is downloaded."""
 
     def get_molparser_path(self) -> Path | None:
-        return None
-
-    def get_slanet_path(self) -> Path | None:
         return None
 
     def resolve_model_for_backend(

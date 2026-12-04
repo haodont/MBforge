@@ -15,6 +15,11 @@ from mbforge.foundation.logger import get_logger
 
 logger = get_logger("mbforge.db.pdf_probe")
 
+#: Checked before pymupdf: a failed ``pymupdf.open`` can leave the file handle
+#: open on Windows, which makes the imported document undeletable. A file with
+#: the wrong magic is not a PDF, so it keeps the existing page count.
+_PDF_MAGIC = b"%PDF-"
+
 
 def read_pdf_page_count(doc: Document) -> int:
     """Populate and return the document's page count from its PDF source.
@@ -28,6 +33,9 @@ def read_pdf_page_count(doc: Document) -> int:
     if not source.is_file():
         return doc.page_count
     try:
+        with source.open("rb") as handle:
+            if handle.read(len(_PDF_MAGIC)) != _PDF_MAGIC:
+                return doc.page_count
         import pymupdf
 
         with pymupdf.open(str(source)) as pdf:

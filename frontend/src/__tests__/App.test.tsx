@@ -3,8 +3,8 @@
  * the Welcome screen and the AppShell, and the sidebar resource navigation.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
-import { MemoryRouter } from 'react-router-dom'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { MemoryRouter, useLocation } from 'react-router-dom'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { createQueryClient } from '@/api/query/client'
 import { AppProvider } from '@/context/AppContext'
@@ -18,6 +18,7 @@ vi.mock('@/api/http/library', () => ({
   listDocuments: vi.fn().mockResolvedValue({ documents: [] }),
   importDocument: vi.fn(),
   deleteDocuments: vi.fn(),
+  getEvidenceLocation: vi.fn().mockReturnValue(new Promise(() => {})),
 }))
 
 // Mock i18n — just render children without translation context.
@@ -30,16 +31,16 @@ vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty' },
 }))
 
-// App tests cover shell/bootstrap routing; the real Ketcher editor requires
-// a browser canvas context, which jsdom does not provide.
-vi.mock('@/components/molecule/MoleculeEditorDialog', () => ({
-  default: () => null,
-}))
+function LocationProbe() {
+  const location = useLocation()
+  return <span data-testid="path">{location.pathname}</span>
+}
 
-function renderApp() {
+function renderApp(initialEntries: string[] = ['/']) {
   const qc = createQueryClient()
   return render(
-    <MemoryRouter>
+    <MemoryRouter initialEntries={initialEntries}>
+      <LocationProbe />
       <QueryClientProvider client={qc}>
         <AppProvider>
           <ToastProvider>
@@ -76,6 +77,22 @@ describe('App', () => {
     expect(await screen.findByRole('button', { name: 'nav.molecules' })).toHaveAttribute(
       'aria-pressed',
       'true',
+    )
+  })
+
+  it('keeps a short evidence link on its resolver route before the lookup settles', async () => {
+    vi.mocked(getLibraryStatus).mockResolvedValueOnce({
+      configured: true,
+      root: '/tmp/test-lib',
+      doc_count: 0,
+    })
+
+    renderApp(['/e/86e20979da5fd114bfc2e556dc11073c'])
+    await screen.findByRole('button', { name: 'nav.workspace' })
+    await waitFor(() =>
+      expect(screen.getByTestId('path')).toHaveTextContent(
+        '/e/86e20979da5fd114bfc2e556dc11073c',
+      ),
     )
   })
 })

@@ -26,14 +26,9 @@ from mbforge.service.pipeline.stage import (
 )
 from mbforge.service.pipeline.stages import ExtractStage, MarkdownStage
 
-#: The molecule pass lives inside ExtractStage; every ExtractStage test must
-#: stub it so the suite never loads real detector/recognizer weights.
-_MOLECULE_PASS = (
-    "mbforge.service.pipeline.detection.extraction.extract_molecules_from_pdf"
-)
-
-#: The layout producer is the page-text source; stub it in every stage test.
-_LAYOUT_TEXT = "mbforge.service.pipeline.extract.text.extract_layout_text"
+#: Extract runs one producer for layout, text and molecules; every ExtractStage
+#: test stubs that single seam so the suite never loads detector/recognizer weights.
+_EXTRACT_DOCUMENT = "mbforge.service.pipeline.extract.text.extract_document"
 
 _LAYOUT_FRAMES = "mbforge.service.pipeline.artifacts.evidence_join.page_frames_from_pdf"
 
@@ -69,14 +64,11 @@ def _context(
     tmp_path: Path,
     doc_id: str,
     pdf_name: str = "x.pdf",
-    *,
-    run_id: str | None = "run-1",
 ) -> PipelineContext:
     return PipelineContext(
         pdf_path=tmp_path / pdf_name,
         library_root=tmp_path,
         doc_id=doc_id,
-        run_id=run_id,
     )
 
 
@@ -131,7 +123,7 @@ class TestStageNullChecks:
     def test_markdown_stage_requires_evidence_and_persists_canonical_markdown(
         self, tmp_path
     ):
-        missing = _context(tmp_path, "t-missing", run_id=None)
+        missing = _context(tmp_path, "t-missing")
         result = MarkdownStage().execute(missing)
         assert result.status == "error"
         assert result.error_code == PipelineErrorCode.MISSING_CONTEXT
@@ -154,9 +146,6 @@ class TestStageNullChecks:
         result = MarkdownStage().execute(ctx)
 
         assert result.status == "success"
-        assert ctx.rough_md_path is not None
-        assert ctx.rough_md_path.exists()
-        assert "Source text" in ctx.rough_md_path.read_text(encoding="utf-8")
         assert ctx.document_md_path is not None
         assert ctx.document_md_path.exists()
         assert "Source text" in ctx.document_md_path.read_text(encoding="utf-8")
@@ -172,8 +161,7 @@ class TestExtractStage:
         molecules = [_molecule_result()]
 
         with (
-            patch(_LAYOUT_TEXT, return_value=fake_doc),
-            patch(_MOLECULE_PASS, return_value=molecules),
+            patch(_EXTRACT_DOCUMENT, return_value=(fake_doc, molecules)),
             patch(
                 _LAYOUT_FRAMES,
                 return_value=[PageFrame(page=1, width=100.0, height=100.0)],
@@ -198,8 +186,7 @@ class TestExtractStage:
         ctx = _context(tmp_path, "t-molecule-error")
 
         with (
-            patch(_LAYOUT_TEXT, return_value=fake_doc),
-            patch(_MOLECULE_PASS, side_effect=RuntimeError("crop archive missing")),
+            patch(_EXTRACT_DOCUMENT, return_value=(fake_doc, [])),
             patch(
                 _LAYOUT_FRAMES,
                 return_value=[PageFrame(page=1, width=100.0, height=100.0)],
@@ -210,8 +197,8 @@ class TestExtractStage:
         assert result.status == "success"
         assert ctx.extracted is fake_doc
         assert ctx.molecule_stats["molecule_count"] == 0
-        assert "crop archive missing" in ctx.molecule_stats["error"]
-        assert any("crop archive missing" in w for w in result.warnings)
+        assert ctx.molecule_stats["skipped"] is True
+        assert any("molecule extraction skipped" in w for w in result.warnings)
 
     def test_execute_reports_extraction_and_layout_failures(self, tmp_path):
         """PDF corruption and a missing layout model are distinct, fatal errors."""
@@ -220,8 +207,7 @@ class TestExtractStage:
         ctx = _context(tmp_path, "t2", "bad.pdf")
 
         with (
-            patch(_LAYOUT_TEXT, side_effect=ValueError("corrupt pdf")),
-            patch(_MOLECULE_PASS, return_value=[]),
+            patch(_EXTRACT_DOCUMENT, side_effect=ValueError("corrupt pdf")),
         ):
             result = ExtractStage().execute(ctx)
 
@@ -235,12 +221,11 @@ class TestExtractStage:
 
         with (
             patch(
-                _LAYOUT_TEXT,
+                _EXTRACT_DOCUMENT,
                 side_effect=LayoutUnavailableError(
                     "Hiro-Layout model is not available; cannot produce a local layout"
                 ),
             ),
-            patch(_MOLECULE_PASS, return_value=[]),
         ):
             result = ExtractStage().execute(scan_ctx)
 
@@ -248,30 +233,6 @@ class TestExtractStage:
         assert result.error_code == PipelineErrorCode.LAYOUT_UNAVAILABLE
         assert result.recoverable is False
         assert "Layout detection unavailable" in result.message
-
-
-def test_write_rough_markdown_keeps_page_text_verbatim(tmp_path: Path) -> None:
-    """The rough markdown copies page text as-is and marks each page boundary."""
-    from mbforge.service.pipeline.stages.markdown_stage import write_rough_markdown
-
-    class FakePage:
-        def __init__(self, num: int, text: str) -> None:
-            self.page_num = num
-            self.text = text
-
-    pages = [
-        FakePage(1, "Some intro text\nMore text here"),
-        FakePage(2, "Plain text only"),
-    ]
-
-    output_md = tmp_path / "output.md"
-    write_rough_markdown(pages, str(output_md))
-
-    content = output_md.read_text(encoding="utf-8")
-    assert "<!-- PAGE 1 -->" in content
-    assert "<!-- PAGE 2 -->" in content
-    assert "Some intro text" in content
-    assert "Plain text only" in content
 
 
 def test_extract_fails_when_no_drawing_carries_a_structure() -> None:

@@ -34,15 +34,20 @@ export default tseslint.config(
       // The __TAURI__ and __TAURI_INTERNALS__ globals need any — keep
       // the rest of the codebase strict by promoting this to error.
       '@typescript-eslint/no-explicit-any': 'error',
-      '@typescript-eslint/no-unsafe-member-access': 'warn',
-      '@typescript-eslint/no-unsafe-return': 'warn',
-      '@typescript-eslint/no-unsafe-assignment': 'warn',
+      '@typescript-eslint/no-unsafe-member-access': 'error',
+      '@typescript-eslint/no-unsafe-return': 'error',
+      '@typescript-eslint/no-unsafe-assignment': 'error',
+      // AGENTS.md: type-only imports use `import type`.
+      '@typescript-eslint/consistent-type-imports': [
+        'error',
+        { prefer: 'type-imports', fixStyle: 'inline-type-imports' },
+      ],
       // Template expressions with non-string values
       '@typescript-eslint/restrict-template-expressions': 'off',
       // Unused vars: allow _ prefix
       '@typescript-eslint/no-unused-vars': ['error', { argsIgnorePattern: '^_' }],
       // Data-fetching in useEffect is intentional
-      'react-hooks/exhaustive-deps': 'warn',
+      'react-hooks/exhaustive-deps': 'error',
       'react-hooks/set-state-in-effect': 'off',
 
       // Local rules

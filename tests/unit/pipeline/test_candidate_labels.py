@@ -1,7 +1,7 @@
 """Which printed designations a recognized structure candidate answers to.
 
 A candidate carries its designations through several channels: the crop-label
-OCR, a normalized coreference label, the formula header, its ``name`` and the
+OCR, a normalized printed label, the formula header, its ``name`` and the
 ``labels`` column (every designation its drawings printed). A structure whose
 printed number never won the name is still that compound, and a rule that
 reads only the name cannot see it.

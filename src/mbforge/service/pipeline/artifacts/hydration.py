@@ -13,9 +13,7 @@ from typing import TYPE_CHECKING, Any
 
 from mbforge.domain.evidence import SourceEvidence
 from mbforge.domain.evidence_kind import (
-    IMAGE,
     MOLECULE,
-    TABLE,
     category_of,
     is_text,
     register_kinds,
@@ -35,7 +33,6 @@ from mbforge.service.pipeline.artifacts.evidence_models import PageFrame
 from mbforge.service.pipeline.extract.text import (
     ExtractedDocument,
     PageContent,
-    TextSpan,
 )
 from mbforge.service.pipeline.layout.labels import kind_vocab
 
@@ -87,24 +84,17 @@ def _extracted_from_evidence(
     page_numbers = [frame.page for frame in frames] or sorted(
         {item.page for item in evidence}
     )
+    by_page: dict[int, list[SourceEvidence]] = {}
+    for item in evidence:
+        by_page.setdefault(item.page, []).append(item)
     pages: list[PageContent] = []
     for page_number in page_numbers:
-        page_items = [item for item in evidence if item.page == page_number]
+        page_items = by_page.get(page_number, [])
         text_items = [item for item in page_items if is_text(item.kind)]
-        image_items = [item for item in page_items if category_of(item.kind) == IMAGE]
         pages.append(
             PageContent(
                 page_num=page_number,
                 text="\n".join(item.raw_text for item in text_items),
-                text_spans=[
-                    TextSpan(
-                        text=item.raw_text,
-                        bbox=item.bbox,
-                        block_type=2 if category_of(item.kind) == TABLE else 0,
-                    )
-                    for item in text_items
-                ],
-                figure_bboxes=[item.bbox for item in image_items],
                 ocr_dpi=int(meta.get("ocr_dpi", 0)),
                 ocr_backend=meta.get("ocr_backend"),
             )
@@ -150,9 +140,7 @@ def _molecule_results(evidence: Sequence[SourceEvidence]) -> list[ExtractionResu
     return results
 
 
-def load_extracted(
-    library_root: str | Path, doc_id: str, run_id: str | None = None
-) -> ExtractedDocument | None:
+def load_extracted(library_root: str | Path, doc_id: str) -> ExtractedDocument | None:
     """Rebuild the Extract document view from SQL evidence plus page geometry."""
     register_evidence_kinds()
     evidence = load_document_evidence(library_root, doc_id)
@@ -162,7 +150,7 @@ def load_extracted(
 
 
 def load_detections(
-    library_root: str | Path, doc_id: str, run_id: str | None = None
+    library_root: str | Path, doc_id: str
 ) -> tuple[list[Molecule], dict[str, Any]] | None:
     """Restore normalized candidates from the molecule rows' own payloads."""
     register_evidence_kinds()
@@ -177,31 +165,40 @@ def load_detections(
 # --- context hydration -------------------------------------------------------
 
 
-def hydrate_context_from_evidence(ctx: PipelineContext) -> None:
+def hydrate_context_from_evidence(
+    ctx: PipelineContext, *, build_pages: bool = True
+) -> None:
     """Fill missing PipelineContext fields from SQL evidence (idempotent).
 
-    ``rough_md_path`` is intentionally not hydrated: it is a staging temp file
-    that stages regenerate when absent.
+    ``build_pages=False`` skips the page/region rebuild (and the source-PDF
+    open) for a stage that only needs evidence rows and candidate molecules.
     """
     layout = LibraryLayout(ctx.library_root)
-    if ctx.run_id:
-        register_evidence_kinds()
-        evidence = load_document_evidence(ctx.library_root, ctx.doc_id)
-        ctx.document_evidence = evidence
-        if ctx.extracted is None and evidence:
-            ctx.extracted = _extracted_from_evidence(
-                evidence,
-                _frames(ctx.library_root, ctx.doc_id, ctx.pdf_path),
-                _extract_meta(ctx.staging_dir),
-            )
-        if not ctx.candidates and evidence:
+    register_evidence_kinds()
+    evidence = load_document_evidence(ctx.library_root, ctx.doc_id)
+    ctx.document_evidence = evidence
+    if build_pages and ctx.extracted is None and evidence:
+        ctx.extracted = _extracted_from_evidence(
+            evidence,
+            _frames(ctx.library_root, ctx.doc_id, ctx.pdf_path),
+            _extract_meta(ctx.staging_dir),
+        )
+    if not ctx.candidates and evidence:
+        from mbforge.service.pipeline.artifacts.candidate_cache import (
+            load_candidate_cache,
+            save_candidate_cache,
+        )
+
+        candidates = load_candidate_cache(ctx.staging_dir, ctx.doc_id, evidence)
+        if candidates is None:
             candidates = _candidates_from_evidence(
                 _molecule_results(evidence), evidence
             )
-            ctx.candidates = candidates
-            ctx.molecule_stats = summarize_molecules(
-                candidates, dict(ctx.molecule_stats or {})
-            )
+            save_candidate_cache(ctx.staging_dir, ctx.doc_id, evidence, candidates)
+        ctx.candidates = candidates
+        ctx.molecule_stats = summarize_molecules(
+            candidates, dict(ctx.molecule_stats or {})
+        )
 
     if ctx.document_md_path is None:
         candidate = layout.document_md(ctx.doc_id)

@@ -33,9 +33,9 @@ jobs:
       - name: Install static-check dependencies
         run: uv sync --frozen --only-group dev --no-install-project
       - name: Ruff lint
-        run: uv run --no-sync ruff check src/ tests/
+        run: uv run --no-sync ruff check src/ tests/ scripts/
       - name: Ruff format
-        run: uv run --no-sync ruff format src/ tests/ --check
+        run: uv run --no-sync ruff format src/ tests/ scripts/ --check
 
   architecture:
     name: Backend architecture gates
@@ -138,6 +138,8 @@ jobs:
           cache-dependency-path: agent/package-lock.json
       - name: Install locked dependencies
         run: npm ci
+      - name: ESLint
+        run: npm run lint
       - name: TypeScript
         run: npm run check
       - name: Build

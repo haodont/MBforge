@@ -2,9 +2,8 @@
 
 Split the monolithic ``run_pipeline`` into focused collaborators:
 
-- ``models``: the DTOs the runner exchanges with the queue worker.
-- ``events``: ``PipelineEventSink`` (observability / ingest_queue recording).
-- ``context``: ``PipelineContext`` and ``RunContext`` (shared and per-invocation state).
+- ``events``: ``PipelineEventSink`` (observability / job_log recording).
+- ``context``: the runner DTOs, ``PipelineContext`` and ``RunContext`` (shared and per-invocation state).
 - ``sequential``: ``StageRunner`` (executes the one stage the queue claimed).
 - ``finalize``: ``Finalizer`` (run completion and failure/cancel cleanup).
 

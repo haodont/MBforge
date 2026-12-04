@@ -1,7 +1,7 @@
 /**
  * PDF viewer navigation — page index, zoom, scroll container, keyboard/wheel
  * handling, scroll-to-detection, and per-page render state owned by the canvas
- * (pageInfo, currentPageDataUrl, text items).
+ * (pageInfo, text items).
  *
  * Pure UI/navigation layer: no detection cache, no OCR layout. The page-render
  * state lives here because every consumer (overlay rendering, scroll-to-target,
@@ -32,7 +32,6 @@ export interface UsePdfNavigationArgs {
     currentPage?: number
     pdfScale?: number
     showTextLayer?: boolean
-    showTextPanel?: boolean
   }
 }
 
@@ -47,8 +46,6 @@ export interface UsePdfNavigationResult {
   setPdfPageCount: React.Dispatch<React.SetStateAction<number>>
   showTextLayer: boolean
   setShowTextLayer: React.Dispatch<React.SetStateAction<boolean>>
-  showTextPanel: boolean
-  setShowTextPanel: React.Dispatch<React.SetStateAction<boolean>>
   pageJumpInput: string
   setPageJumpInput: React.Dispatch<React.SetStateAction<string>>
   pdfUrl: string
@@ -56,14 +53,12 @@ export interface UsePdfNavigationResult {
   pdfScrollRef: React.RefObject<HTMLDivElement | null>
   pageInfo: PageRenderInfo | null
   pageInfoRef: React.RefObject<PageRenderInfo | null>
-  currentPageDataUrl: string | null
   pageTextItems: Map<number, TextItem[]>
   setPageTextItems: React.Dispatch<React.SetStateAction<Map<number, TextItem[]>>>
   // Derived values
   currentTextItems: TextItem[]
   currentTextTotal: number
   hasTextLayer: boolean
-  canDetect: boolean
   // Handlers
   handleZoomIn: () => void
   handleZoomOut: () => void
@@ -72,7 +67,6 @@ export interface UsePdfNavigationResult {
   handleKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => void
   handleWheel: (e: React.WheelEvent<HTMLDivElement>) => void
   handlePageRendered: (info: PageRenderInfo) => void
-  handleImageReady: (pageNum: number, dataUrl: string) => void
   handlePageCount: (count: number) => void
   handleTextContent: (
     page: number,
@@ -96,12 +90,10 @@ export function usePdfNavigation(args: UsePdfNavigationArgs): UsePdfNavigationRe
   const [pdfScale, setPdfScale] = useState(Math.min(5, Math.max(0.5, initialSnapshot?.pdfScale ?? 1)))
   const [pdfPageCount, setPdfPageCount] = useState(0)
   const [showTextLayer, setShowTextLayer] = useState(initialSnapshot?.showTextLayer ?? true)
-  const [showTextPanel, setShowTextPanel] = useState(initialSnapshot?.showTextPanel ?? false)
   const [pageJumpInput, setPageJumpInput] = useState('')
 
   const [pageInfo, setPageInfo] = useState<PageRenderInfo | null>(null)
   const pageInfoRef = useRef<PageRenderInfo | null>(null)
-  const [currentPageDataUrl, setCurrentPageDataUrl] = useState<string | null>(null)
   const [pageTextItems, setPageTextItems] = useState<Map<number, TextItem[]>>(new Map())
 
   const [pdfUrl, setPdfUrl] = useState('')
@@ -132,14 +124,10 @@ export function usePdfNavigation(args: UsePdfNavigationArgs): UsePdfNavigationRe
     return () => { cancelled = true }
   }, [doc.doc_id, libraryRoot])
 
-  // 切页时清空当前页渲染状态，避免旧页面的 dataUrl / pageInfo 被复用到新页，
-  // 导致 MoldDet 把上一页的识别结果存到当前页（如第 2 页结果显示在第 3 页）。
+  // 切页时清空当前页渲染状态，避免旧页面的 pageInfo 被复用到新页。
   useEffect(() => {
-    setCurrentPageDataUrl(null)
     setPageInfo(null)
     pageInfoRef.current = null
-    // Note: selectedDetection is owned by usePdfDetections — the facade passes
-    // a clearing setter through that hook's contract if needed.
   }, [currentPage])
 
   // Focus the scroll container on mount / doc change so keyboard nav works.
@@ -170,20 +158,6 @@ export function usePdfNavigation(args: UsePdfNavigationArgs): UsePdfNavigationRe
     }
     setPageInfo(info)
     pageInfoRef.current = info
-  }, [currentPage])
-
-  const handleImageReady = useCallback((pageNum: number, dataUrl: string) => {
-    // 只接受当前页的图像数据
-    if (pageNum !== currentPage) {
-      console.debug(`[PdfViewer] 忽略非当前页的图像数据: page=${pageNum}, current=${currentPage}`)
-      return
-    }
-    // 验证 dataUrl 有效性
-    if (!dataUrl || !dataUrl.startsWith('data:image/')) {
-      if (import.meta.env.DEV) console.warn('[PdfViewer] 忽略无效的图像数据')
-      return
-    }
-    setCurrentPageDataUrl(dataUrl)
   }, [currentPage])
 
   const handlePageCount = useCallback((count: number) => setPdfPageCount(count), [])
@@ -284,7 +258,6 @@ export function usePdfNavigation(args: UsePdfNavigationArgs): UsePdfNavigationRe
   const currentTextItems = pageTextItems.get(currentPage) || []
   const currentTextTotal = currentTextItems.reduce((s, i) => s + i.str.length, 0)
   const hasTextLayer = currentTextTotal > 10
-  const canDetect = !!currentPageDataUrl && !!pageInfo
 
   return {
     currentPage, setCurrentPage,
@@ -292,18 +265,16 @@ export function usePdfNavigation(args: UsePdfNavigationArgs): UsePdfNavigationRe
     pdfScale, setPdfScale,
     pdfPageCount, setPdfPageCount,
     showTextLayer, setShowTextLayer,
-    showTextPanel, setShowTextPanel,
     pageJumpInput, setPageJumpInput,
     pdfUrl, pdfLoading,
     pdfScrollRef,
     pageInfo, pageInfoRef,
-    currentPageDataUrl,
     pageTextItems, setPageTextItems,
-    currentTextItems, currentTextTotal, hasTextLayer, canDetect,
+    currentTextItems, currentTextTotal, hasTextLayer,
     handleZoomIn, handleZoomOut, handleZoomReset,
     handleJumpToPage,
     handleKeyDown, handleWheel,
-    handlePageRendered, handleImageReady, handlePageCount, handleTextContent,
+    handlePageRendered, handlePageCount, handleTextContent,
     scrollToDetection,
     enrichResults,
   }

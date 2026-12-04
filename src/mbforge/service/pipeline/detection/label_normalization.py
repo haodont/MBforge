@@ -1,6 +1,6 @@
-"""Deterministic normalization for coreference labels.
+"""Deterministic normalization for printed labels.
 
-The OCR / coref / caption extractors upstream emit labels in many shapes:
+The OCR / labels / caption extractors upstream emit labels in many shapes:
 
 - ``"R₁"``, ``"R1"``, ``"R 2"`` — numbered R-groups (subscripts stripped).
 - ``"Formula I"``, ``"formula ii"``, ``"FORMULA IV"`` — formula designations.
@@ -10,7 +10,7 @@ The OCR / coref / caption extractors upstream emit labels in many shapes:
 This module collapses them into a single canonical form so the
 persistence layer can index, dedup, and review them deterministically:
 
-- ``raw_coref_label`` — the original string, untouched.
+- ``raw_label`` — the original string, untouched.
 - ``normalized_label`` — canonical form (whitespace collapsed, subscript
   digits folded to ASCII, formula letters uppercased).
 - ``label_kind`` — one of ``formula`` / ``r_group`` / ``ring`` /
@@ -35,7 +35,7 @@ from mbforge.domain.patent import compound_label_key
 
 
 class LabelKind(str, Enum):  # noqa: UP042 — matches existing Enum-string pattern in mbforge.service.dto.agent
-    """Stable kind taxonomy for coreference labels."""
+    """Stable kind taxonomy for printed labels."""
 
     FORMULA = "formula"
     R_GROUP = "r_group"
@@ -80,7 +80,7 @@ def _collapse_whitespace(value: str) -> str:
 
 @dataclass(frozen=True)
 class NormalizedLabel:
-    """Result of normalizing a raw coreference label.
+    """Result of normalizing a raw printed label.
 
     Attributes:
         raw: The original string, preserved verbatim for traceability.
@@ -95,7 +95,7 @@ class NormalizedLabel:
     kind: LabelKind
 
 
-def normalize_coref_label(raw: str) -> NormalizedLabel | None:
+def normalize_label(raw: str) -> NormalizedLabel | None:
     """Return a :class:`NormalizedLabel` for *raw*, or ``None`` if it is
     not a recognizable label.
 
@@ -160,5 +160,5 @@ __all__ = [
     "LABEL_KINDS",
     "LabelKind",
     "NormalizedLabel",
-    "normalize_coref_label",
+    "normalize_label",
 ]

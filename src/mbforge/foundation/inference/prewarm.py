@@ -1,7 +1,7 @@
 """Optional background pre-warming for heavyweight local models.
 
 Called from the application lifespan when ``MBFORGE_PREWARM_MODELS=1``.
-Loads the configured local backends (MolDetv2, MolParser-Mobile) in a worker
+Loads the configured local backends (MolDetv2, MolParser-Mobile-V2) in a worker
 thread so startup stays fast; failures are logged but never prevent the
 server from accepting requests.
 """
@@ -54,7 +54,7 @@ def prewarm_models() -> dict[str, str]:
             statuses[name] = loader()
             emit_model_status(name, statuses[name])
             logger.info("model_loading model=%s status=%s", name, statuses[name])
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - one model load failure must not abort the others
             statuses[name] = "error"
             emit_model_status(name, "error")
             logger.warning("model_loading model=%s status=error error=%s", name, exc)

@@ -20,25 +20,22 @@ from __future__ import annotations
 from mbforge.foundation.inference.ocr.normalise import normalise_ocr_text
 
 
-def test_unit_lost_its_l_to_a_one() -> None:
-    """``mmo1`` / ``mo1`` become ``mmol`` / ``mol``.
+def test_ocr_lost_units_are_repaired() -> None:
+    """``mmo1``/``mo1``, a bare denominator, and a tracking split all repair.
 
-    This is the single most frequent corruption in the corpus (1253 + 84
-    occurrences). The same glyph is read correctly in ``mL`` 2060 times and
-    wrongly twice, so the error is contextual and a table fixes it exactly.
+    These are the measured unit corruptions (1253 + 84 occurrences); the same
+    glyph is read correctly elsewhere, so a table fixes them exactly.
     """
     assert normalise_ocr_text("3.57mmo1") == "3.57mmol"
     assert normalise_ocr_text("1.95mmo1") == "1.95mmol"
     assert normalise_ocr_text("5.1mo1") == "5.1mol"
     assert normalise_ocr_text("0.5μmo1") == "0.5μmol"
     assert normalise_ocr_text("2nmo1") == "2nmol"
-
-
-def test_concentration_denominator_without_a_quantity_is_repaired() -> None:
-    """``mo1/L`` and ``mo1%`` carry a unit but no numeric prefix of their own."""
     assert normalise_ocr_text("2mo1/L") == "2mol/L"
     assert normalise_ocr_text("(1mo1/L)") == "(1mol/L)"
     assert normalise_ocr_text("0.5 mo1%") == "0.5mol%"
+    assert normalise_ocr_text("26.3 m mo1") == "26.3mmol"
+    assert normalise_ocr_text("0.59 m mo1") == "0.59mmol"
 
 
 def test_adduct_superscript_plus_is_repaired() -> None:

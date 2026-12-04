@@ -1,8 +1,5 @@
 {
   "src/mbforge/contracts/patent.py": 132,
-  "src/mbforge/db/molecule_store.py": 707,
-  "src/mbforge/db/sqlite/database.py": 503,
-  "src/mbforge/db/sqlite/repositories.py": 567,
   "src/mbforge/domain/molecule.py": 312,
   "src/mbforge/foundation/inference/hiro_layout.py": 550,
   "src/mbforge/foundation/logger.py": 465,

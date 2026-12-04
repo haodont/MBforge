@@ -10,7 +10,7 @@ Composes the two recognition backends over a single preprocessed crop:
    identifiers), reduced by the digit-leading/Roman-style whitelist.
 
 Both backends degrade gracefully: an unavailable MolParser yields empty
-strings; OCR problems yield an empty ``coref`` list.
+strings; OCR problems yield an empty ``labels`` list.
 """
 
 from __future__ import annotations
@@ -48,7 +48,7 @@ def extract_label_reads(image: Image.Image):
 # letter-suffixed ids ('26-a').
 
 
-def select_primary_coref(
+def select_primary_label(
     reads: list[tuple[str, tuple[int, int, int, int], bool]],
 ) -> str:
     """Pick the recommended compound identifier from positioned OCR reads.
@@ -79,16 +79,16 @@ class RecognizedMolecule:
             MolParser backend is unavailable or fails.
         smiles: Layer-1 plain SMILES (RDKit-parseable), empty under the same
             conditions.
-        coref: OCR-read compound identifiers (the same values stored as
+        labels: OCR-read compound identifiers (the same values stored as
             ``properties["ocr_labels"]`` by the document pipeline).
-        coref_primary: recommended single identifier (most identifier-like
-            read), ``""`` when ``coref`` is empty.
+        label_primary: recommended single identifier (most identifier-like
+            read), ``""`` when ``labels`` is empty.
     """
 
     esmiles: str
     smiles: str
-    coref: list[str] = field(default_factory=list)
-    coref_primary: str = ""
+    labels: list[str] = field(default_factory=list)
+    label_primary: str = ""
 
 
 def recognize_molecule(image: Image.Image) -> RecognizedMolecule:
@@ -101,10 +101,10 @@ def recognize_molecule(image: Image.Image) -> RecognizedMolecule:
     main, others = preprocess_mol_image(image)
     result = molparser.predict(main)
     reads = extract_label_reads(others) if others is not None else []
-    coref = [text for text, _, _, _ in reads]
+    labels = [text for text, _, _, _ in reads]
     return RecognizedMolecule(
         esmiles=result.esmiles,
         smiles=result.smiles,
-        coref=coref,
-        coref_primary=select_primary_coref([(t, b, iso) for t, _, b, iso in reads]),
+        labels=labels,
+        label_primary=select_primary_label([(t, b, iso) for t, _, b, iso in reads]),
     )

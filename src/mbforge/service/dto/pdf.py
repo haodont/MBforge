@@ -8,7 +8,35 @@ from __future__ import annotations
 
 from pydantic import AliasChoices, BaseModel, Field
 
-from mbforge.service.dto.detection_cache import DetectionResult
+
+class DetectionResult(BaseModel):
+    """One molecule bbox the document overlay returns for a page."""
+
+    evidence_id: str | None = None
+    esmiles: str | None = ""
+    # Layer-1 pure SMILES (RDKit-renderable); empty for legacy cache rows.
+    smiles: str | None = ""
+    name: str | None = ""
+    source: str = "image"
+    moldet_conf: float = 0.0
+    bbox_pdf: list[float] = Field(default_factory=list)
+    page_idx: int | None = 0
+    context_text: str = ""
+    mol_img_path: str | None = None
+    status: str = "pending"
+    properties: dict = Field(default_factory=dict)
+    # Raw SQL-shaped fields kept for callers that expect the row layout.
+    mol_id: str | None = None
+    doc_id: str | None = None
+    page: int | None = None
+    bbox_x0: float | None = 0.0
+    bbox_y0: float | None = 0.0
+    bbox_x1: float | None = 0.0
+    bbox_y1: float | None = 0.0
+    crop_relpath: str | None = None
+    conf_moldet: float | None = 0.0
+    # Example section owning this structure by canonical reading order.
+    section_id: str = ""
 
 
 class _LibraryRootMixin(BaseModel):

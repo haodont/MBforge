@@ -24,6 +24,19 @@ DUMMY_SYMBOLS = {"*"}
 FRAGMENT_MAX_HEAVY = 18
 FRAGMENT_SINGLE_ATTACH_BONUS = 6
 EXTENDED_FRAGMENT_MAX_HEAVY = FRAGMENT_MAX_HEAVY + FRAGMENT_SINGLE_ATTACH_BONUS
+#: A *closed* structure this small is a synthesis-scheme reagent, a solvent, or a
+#: wavy-bond ring whose attachment the decoder closed into a bond. Measured over
+#: 17 documents: of the 127 stored rows with <=9 heavy atoms, every one is a
+#: reagent or intermediate (``COC``, ``C1CCCC1``, ``CS(=O)(=O)Cl``,
+#: ``Nc1cccc(Cl)n1``); the bare wavy-bond rings themselves keep a ``*`` and are
+#: already excluded as fragments. The dummy-bearing path has always had a size
+#: floor (``FRAGMENT_MAX_HEAVY``); a closed structure had none, which is how
+#: these entered the molecule library.
+SMALL_REAGENT_MAX_HEAVY = 6
+#: The band above the reagent floor is suspicious but not provable: a glycine
+#: derivative is 3 heavy atoms and a genuine patent compound. Those rows are
+#: preserved for review rather than silently dropped.
+SMALL_SUSPECT_MAX_HEAVY = 9
 PROPERTY_KEY = "structure_role"
 REASONS_KEY = "structure_role_reasons"
 #: Where a designation came from when the page itself printed it. A number
@@ -204,10 +217,10 @@ def _named_by_page_text(molecule: Molecule) -> bool:
             continue
         from mbforge.service.pipeline.detection.label_normalization import (
             LabelKind,
-            normalize_coref_label,
+            normalize_label,
         )
 
-        normalized = normalize_coref_label(name)
+        normalized = normalize_label(name)
         if normalized is not None and normalized.kind is LabelKind.COMPOUND:
             return True
     return False
@@ -230,7 +243,7 @@ def _named_by_repeated_print(molecule: Molecule) -> bool:
     """
     from mbforge.service.pipeline.detection.label_normalization import (
         LabelKind,
-        normalize_coref_label,
+        normalize_label,
     )
 
     properties = getattr(molecule, "properties", {})
@@ -244,7 +257,7 @@ def _named_by_repeated_print(molecule: Molecule) -> bool:
         name = claim.get("name") if isinstance(claim, dict) else None
         if not isinstance(name, str) or not name.strip():
             continue
-        normalized = normalize_coref_label(name)
+        normalized = normalize_label(name)
         if normalized is None or normalized.kind is not LabelKind.COMPOUND:
             continue
         counts[normalized.normalized] = counts.get(normalized.normalized, 0) + 1
@@ -274,7 +287,7 @@ def _label_values(molecule: Molecule) -> list[str]:
         molecule,
         (
             "normalized_label",
-            "raw_coref_label",
+            "raw_label",
             "label",
             "formula_label",
             "detection_names",
@@ -375,7 +388,15 @@ def classify_structure_role(molecule: Molecule) -> str:
             role = REVIEW_REQUIRED
             reasons.append("markush_without_dummy")
         elif not has_dummy:
-            if _named_by_page_text(molecule) or _named_by_repeated_print(molecule):
+            if heavy_atoms <= SMALL_REAGENT_MAX_HEAVY:
+                # A reagent/solvent never becomes a library compound, even when
+                # the scheme printed a number beside it (see the constant).
+                role = "fragment"
+                reasons.append("small_closed_reagent")
+            elif heavy_atoms <= SMALL_SUSPECT_MAX_HEAVY:
+                role = REVIEW_REQUIRED
+                reasons.append("small_closed_structure")
+            elif _named_by_page_text(molecule) or _named_by_repeated_print(molecule):
                 # The document itself named this drawing: either its own text
                 # prints the number beside it, or the same number is printed on
                 # two drawings of this structure. The prose next to the crop is

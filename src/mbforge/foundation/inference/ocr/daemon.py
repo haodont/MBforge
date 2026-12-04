@@ -93,7 +93,7 @@ def build_app(device_id: int = 0) -> FastAPI:
             from PIL import Image
 
             image = Image.open(__import__("io").BytesIO(body)).convert("L")
-        except Exception:
+        except Exception:  # noqa: BLE001 - malformed upload answers 400
             return JSONResponse(status_code=400, content={"error": "invalid image"})
         try:
             engine = _get_engine()
@@ -108,7 +108,7 @@ def build_app(device_id: int = 0) -> FastAPI:
             with _engine_lock:
                 result = engine(arr)
             reads = _label_reads_from_result(result)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - OCR read failure answers a 500 payload
             logger.warning("OCR daemon read failed: %s", exc)
             return JSONResponse(status_code=500, content={"error": str(exc)})
         return JSONResponse(

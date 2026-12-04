@@ -64,3 +64,56 @@
   共享渲染会改变结果，无法保证指纹不变。
 
 以上任一项都可以用现有 harness 直接验证"更快 + 指纹不变"。
+
+## 2026-11-16 复核：基线补齐与一处不确定性回归
+
+同一语料（CN120329282A，113 页，2 次），当前代码树：wall 中位 **137.6 s**；`ocr.labels` 106.1 s/746、
+`ocr.page_text` 98.5 s/139、`molparser` 74.0 s/803、`moldet` 30.2 s/226、`slanet` 21.1 s/26、
+`hiro` 16.3 s/113、`render.pixmap` 11.4 s/226、`render.layout` 5.1 s/113。权重 sha 与上述基线一致
+（moldet `45d9…`、hiro `bf66…`、molparser `391f…`、slanet `8a8a…`），计数与"每页两次渲染、
+MolDet 两次"的结论一致。快照：`.tmp/bench-current-tree.json`。
+
+**观测缺口已补**：`scripts/bench_extract.py` 的 `environment.config` 现在记录
+`moldet.ocr_workers`、`ocr.labels.torch_tuning`（取自 `crop_labels.TORCH_ENGINE_TUNING`，引擎构造
+与实际记录同一来源）和 `ocr.page_text.tuning`。此前 `use_cls` / `limit_side_len` 只存在于文件名，
+无法从快照复现。
+
+**本轮发现的回归**：这次基线 `deterministic: False`。同进程两次 run 的 `geometry_sha256`、
+`crops_sha256` 与全部非 molecule 证据逐字节相同，只有 3/806 个分子名在"有名"和"留在
+`ocr_labels_unassigned`"之间翻转。根因是 `crop_processor._archive_and_build_result` 在 MolParser
+批次构建结果时读 `crop.ocr_slot`，而该 slot 由标签 OCR 池异步填充——同一个绘图有没有编号，取决
+于 OCR 回调是否先于批次刷新。修法：构建结果时不再命名，全部命名收敛到 `enrich_ocr_labels`
+（它在所有 OCR future join 之后整页裁决）。验证：同语料 2 次 run `deterministic: True`，
+`tests/unit` 500 passed，新增回归测试在修复前失败（`assert ['1', '1'] == []`：同一编号同时命名了两张图）。
+
+修后那一轮 wall 为 170 s，但当时 GPU 被桌面进程占用（SM 780/1785 MHz），且各模型耗时按同比例
+上涨，计数不变；该数字不作为性能结论，标签 OCR 批量化的对照仍以 137.6 s 那轮为准。
+
+### 2026-11-16 工具：一次命令给出可比较的证据
+
+`scripts/bench_extract.py` 现在把"这次测量在什么条件下成立"一起落盘，避免再靠人工取证：
+
+- `environment.git`（commit + dirty 文件数）、`models_sha256`、`corpus[].sha256`：基准指向确定的代码与权重。
+- 每次 run 前后各一次 `nvidia-smi` 快照**加一次运行期采样**（`GpuSampler`，5 s 间隔）：
+  `clocks_sm_median/clocks_sm_min`、`temperature_max`、`utilization_median`、
+  `throttle_reasons`、`other_compute_processes_max`。边界快照读到的只是空闲时钟（实测 210 MHz），
+  运行期中位数才说明 GPU 当时的状态（实测 780/1785 MHz）。
+- 不确定性失败不再只是 `deterministic: false`：`fingerprint_diff` 按 evidence id 列出
+  `geometry` / `molecules` / `crops` 的差异条目（含前后值，默认 20 条上限），直接指向"哪一行变了"。
+  `fingerprint_rows` 与 `fingerprint` 分离，哈希载荷保持原样，历史 `*_sha256` 仍可比。
+- `--compare <baseline.json>`：逐模型 `ms_before → ms_after`、调用数、wall、指纹是否变化；
+  权重与基线不一致时显式警告"不可比"。
+
+### 噪声地板：同一份代码连测两次
+
+同一棵树（修复后）、同一语料、各 2 次 run，两份快照对比：wall 104.4 → 102.3 s（−2%），
+指纹**逐字节相同**，而单项累计耗时的漂移为 `hiro` −1%、`moldet` +0.8%、`slanet` +3.9%、
+`ocr.labels` +3.5%、`ocr.page_text` −2.0%、**`molparser` +12.8%**。
+
+结论（也是后续优化的验收线）：**单项 < 13% 的改善不足以证明自己**。标签 OCR 批量化要以
+`ocr.labels` 的中位数下降 + 指纹不变共同判定，并至少重复两次；wall 单独看没有意义。
+
+当前基线（`.tmp/bench-1116-final.json`，运行期 GPU 时钟中位 780/1785 MHz，峰值 61 °C）：
+wall 102.3 s；`ocr.labels` 78.2 s/746、`ocr.page_text` 74.4 s/139、`molparser` 53.4 s/803、
+`moldet` 21.8 s/226、`slanet` 16.4 s/26、`hiro` 11.4 s/113、`render.pixmap` 9.5 s/226、
+`render.layout` 4.3 s/113。此前 137.6 s / 104.4 s 两轮是不同桌面负载下的读数，不作为性能结论。

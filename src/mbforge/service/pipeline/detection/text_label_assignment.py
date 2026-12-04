@@ -23,11 +23,12 @@ drawing it is printed at the head of), applied to the page's own text.
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
 from mbforge.domain.patent import designation_key
+from mbforge.service.pipeline.detection import bbox_geometry as geometry
 
 #: A printed token this long is a sentence, not a designation.
 _MAX_TOKEN = 32
@@ -126,7 +127,11 @@ def _ocr_confusable_forms(text: str) -> set[str]:
     }
 
 
-def reconcile_printed_spelling(token: str, page_tokens: Sequence[str]) -> str:
+def reconcile_printed_spelling(
+    token: str,
+    page_tokens: Sequence[str],
+    document_spellings: Sequence[str] = (),
+) -> str:
     """Give *token* the spelling the same page prints, when that is certain.
 
     A caption read as ``1-60-3`` is not a designation at all (it carries no
@@ -135,6 +140,13 @@ def reconcile_printed_spelling(token: str, page_tokens: Sequence[str]) -> str:
     is printed on this page, that spelling is the compound's. Two spellings
     printed side by side mean the document itself is ambiguous, and the read
     stays as it is.
+
+    ``document_spellings`` is the fallback for the pages that print no correct
+    spelling at all: a scan captions its drawings ``1-58`` while the document
+    numbers every compound ``I-…``, so no page-local evidence can fire (measured
+    on CN121717757A: 47 of 50 sampled drawing labels stayed flattened). When the
+    page says nothing, the document's own numbering decides — see
+    :func:`_apply_document_convention`.
     """
     lowered = token.strip().lower()
     if not lowered:
@@ -162,7 +174,7 @@ def reconcile_printed_spelling(token: str, page_tokens: Sequence[str]) -> str:
     ):
         return token
     if not printed or lowered in printed:
-        return token
+        return _apply_document_convention(token, document_spellings)
     hits = [form for form in _ocr_confusable_forms(lowered) if form in printed]
     if len(hits) != 1:
         return token
@@ -176,11 +188,61 @@ def reconcile_printed_spelling(token: str, page_tokens: Sequence[str]) -> str:
     return corrected
 
 
+#: A designation head: ``I``/``II``/``III``… or a short number.
+_ROMAN_HEAD = re.compile(r"^[IVX]{1,4}$")
+_NUMERIC_HEAD = re.compile(r"^[0-9]{1,4}$")
+
+#: Bodies the convention may rewrite: numeric groups, optionally one letter suffix
+#: (``I-233-A``). A middle letter group (``1-C-1-2``) is another numbering scheme.
+_NUMERIC_BODY = re.compile(r"^(?:-[0-9]{1,4})+$")
+_NUMERIC_BODY_WITH_SUFFIX = re.compile(r"^(?:-[0-9]{1,4})+-[A-Za-z]$")
+
+
+def uses_roman_heads(document_spellings: Sequence[str]) -> bool:
+    """Whether the document numbers its compounds with a roman series head.
+
+    Decided from the document's own prose: a document that prints ``I-…`` and never
+    a numeric head numbers romans, and a numerically numbered one must not have its
+    ids rewritten into a roman series it does not use.
+    """
+    heads = [
+        item.strip().partition("-")[0]
+        for item in document_spellings
+        if "-" in item.strip()
+    ]
+    roman = sum(1 for item in heads if _ROMAN_HEAD.match(item))
+    numeric = sum(1 for item in heads if _NUMERIC_HEAD.match(item))
+    return bool(roman) and not numeric
+
+
+def _apply_document_convention(token: str, document_spellings: Sequence[str]) -> str:
+    """Give a flattened series head the letter the document numbers compounds with.
+
+    A scan's drawing labels lose the roman head (``I-58`` reads ``1-58``), and the
+    scan's own page text carries the same misread, so the page-local rule finds no
+    competing spelling to prefer. The document's whitespace: when its designations
+    carry a roman head and never a numeric one, a numeric-head read of a numeric
+    body is that series — one decision per document instead of a per-site patch.
+    """
+    if not document_spellings:
+        return token
+    head, _, rest = token.strip().partition("-")
+    if not rest or not _NUMERIC_HEAD.match(head):
+        return token
+    body = "-" + rest
+    if not (_NUMERIC_BODY.match(body) or _NUMERIC_BODY_WITH_SUFFIX.match(body)):
+        return token
+    if uses_roman_heads(document_spellings):
+        return "I" + body
+    return token
+
+
 def _embedded_tokens(text: str) -> list[str]:
     """The designation-shaped tokens a line prints, bare or embedded."""
-    return [text.strip()] + re.findall(
-        r"[A-Za-z1-9][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*", text
-    )
+    return [
+        text.strip(),
+        *re.findall(r"[A-Za-z1-9][A-Za-z0-9]*(?:-[A-Za-z0-9]+)*", text),
+    ]
 
 
 def _figure_caption(text: str) -> str | None:
@@ -218,7 +280,6 @@ def _figure_caption(text: str) -> str | None:
     return None
 
 
-
 def _printed_at_a_drawing(
     bbox: tuple[float, float, float, float],
     drawing_boxes: Sequence[tuple[float, float, float, float]],
@@ -246,8 +307,32 @@ def _printed_at_a_drawing(
     return False
 
 
+def document_spellings(region_lists: Iterable[Sequence[dict[str, Any]]]) -> list[str]:
+    """The designations the document's *prose* prints, across every page.
+
+    Drawing captions are excluded on purpose: a caption is the isolated read this
+    pass is correcting, so counting it would let the flattened spelling vote for
+    itself. Prose keeps the series letter on the same scan (``化合物I-58(100mg)``),
+    which is what makes it usable as the document's own numbering style.
+    """
+    found: list[str] = []
+    for regions in region_lists:
+        for region in regions:
+            if "text" not in {
+                str(region.get("type") or ""),
+                str(region.get("kind") or ""),
+            }:
+                continue
+            for token in _embedded_tokens(str(region.get("text") or "")):
+                if designation_key(token):
+                    found.append(token)
+    return found
+
+
 def page_designations(
-    regions: list[dict[str, Any]], page_height: float
+    regions: list[dict[str, Any]],
+    page_height: float,
+    document_tokens: Sequence[str] = (),
 ) -> list[TextDesignation]:
     """Return the designations the page prints in its own text, with positions.
 
@@ -291,7 +376,9 @@ def page_designations(
         if token is None:
             # A caption the OCR read with the wrong letter is not a designation
             # yet; the page's own spelling may make it one.
-            token = bare_designation(reconcile_printed_spelling(raw, page_tokens))
+            token = bare_designation(
+                reconcile_printed_spelling(raw, page_tokens, document_tokens)
+            )
         if token is None:
             continue
         bbox = region.get("bbox") or ()
@@ -351,7 +438,6 @@ def _at_the_foot(
     return print_box[1] <= high and print_box[3] >= low
 
 
-
 def _inside_lower_strip(
     print_box: tuple[float, float, float, float],
     structure: tuple[float, float, float, float],
@@ -386,16 +472,6 @@ def _under_gap(
     if print_box[0] < left - 4.0 or print_box[2] > right + 4.0:
         return None
     return 0.0
-
-
-def _box_gap(
-    print_box: tuple[float, float, float, float],
-    structure: tuple[float, float, float, float],
-) -> float:
-    """The straight-line distance between two boxes; 0 when they touch."""
-    gap_x = max(0.0, max(print_box[0], structure[0]) - min(print_box[2], structure[2]))
-    gap_y = max(0.0, max(print_box[1], structure[1]) - min(print_box[3], structure[3]))
-    return (gap_x**2 + gap_y**2) ** 0.5
 
 
 def _columns(
@@ -475,20 +551,41 @@ class TextLabelAssignment:
     contested: tuple[str, ...]
 
 
-def assign_text_labels(
+def _pair_gap(
+    print_bbox: tuple[float, float, float, float],
+    bbox: tuple[float, float, float, float],
+) -> float | None:
+    """Distance naming this print to this drawing, or ``None`` for no pairing."""
+    if _under_gap(print_bbox, bbox) is not None:
+        # A caption printed under the drawing names that drawing.
+        if _at_the_foot(print_bbox, bbox):
+            # The distance to the drawing, not a flat zero: a caption
+            # printed between two drawings belongs to the nearer one, so
+            # the row below it (head) can beat the row above (foot).
+            return max(0.0, print_bbox[1] - bbox[3])
+        if _inside_lower_strip(print_bbox, bbox):
+            # The box swallowed its own caption; still that caption.
+            return _INSIDE_CAPTION_PENALTY
+        if _at_the_head(print_bbox, bbox):
+            # The print is inside the drawing's columns but printed
+            # *above* it: a table-row caption. ``_under_gap`` only asked
+            # whether the columns agree, so such a print used to be
+            # judged as a foot caption and dropped here — that is how a
+            # four-caption row (CN121717757A p137) kept only its outer
+            # two designations. The vertical distance keeps the nearest
+            # drawing, so a caption still belongs to the row it heads.
+            return max(0.0, bbox[1] - print_bbox[3]) + _INSIDE_CAPTION_PENALTY
+        return None
+    if not _at_the_head(print_bbox, bbox):
+        return None
+    return _horizontal_gap(print_bbox, bbox)
+
+
+def _candidate_pairs(
     structures: list[tuple[str, tuple[float, float, float, float]]],
     designations: list[TextDesignation],
-    *,
-    max_gap: float = 120.0,
-) -> TextLabelAssignment:
-    """Match a page's printed designations to the drawings beside them.
-
-    Every pairing is a distance: the print sits at the head of a drawing and
-    beside it, so the horizontal gap is what separates two candidates. The page
-    is matched as a whole — a drawing carries one number and a number names one
-    drawing — and the closest pairs are taken first, so a number printed in the
-    gutter between two columns keeps the drawing of its own column.
-    """
+    max_gap: float,
+) -> list[tuple[float, int, int]]:
     pairs: list[tuple[float, int, int]] = []
     spans = _columns(structures)
     for print_index, designation in enumerate(designations):
@@ -498,41 +595,19 @@ def assign_text_labels(
                 # The print sits in the gutter of its own column: a drawing of
                 # the next column is not its compound, however close it is.
                 continue
-            under = _under_gap(designation.bbox, bbox) is not None
-            if under:
-                # A caption printed under the drawing names that drawing.
-                if _at_the_foot(designation.bbox, bbox):
-                    # The distance to the drawing, not a flat zero: a caption
-                    # printed between two drawings belongs to the nearer one, so
-                    # the row below it (head) can beat the row above (foot).
-                    gap = max(0.0, designation.bbox[1] - bbox[3])
-                elif _inside_lower_strip(designation.bbox, bbox):
-                    # The box swallowed its own caption; still that caption.
-                    gap = _INSIDE_CAPTION_PENALTY
-                elif _at_the_head(designation.bbox, bbox):
-                    # The print is inside the drawing's columns but printed
-                    # *above* it: a table-row caption. ``_under_gap`` only asked
-                    # whether the columns agree, so such a print used to be
-                    # judged as a foot caption and dropped here — that is how a
-                    # four-caption row (CN121717757A p137) kept only its outer
-                    # two designations. The vertical distance keeps the nearest
-                    # drawing, so a caption still belongs to the row it heads.
-                    gap = max(0.0, bbox[1] - designation.bbox[3]) + (
-                        _INSIDE_CAPTION_PENALTY
-                    )
-                else:
-                    continue
-            else:
-                if not _at_the_head(designation.bbox, bbox):
-                    continue
-                gap = _horizontal_gap(designation.bbox, bbox)
-                if gap is None:
-                    continue
-            if gap > max_gap:
+            gap = _pair_gap(designation.bbox, bbox)
+            if gap is None or gap > max_gap:
                 continue
             pairs.append((gap, print_index, structure_index))
     pairs.sort()
+    return pairs
 
+
+def _greedy_match(
+    pairs: list[tuple[float, int, int]],
+    designations: list[TextDesignation],
+    structures: list[tuple[str, tuple[float, float, float, float]]],
+) -> tuple[dict[str, str], set[int], set[int]]:
     used_prints: set[int] = set()
     used_structures: set[int] = set()
     assignments: dict[str, str] = {}
@@ -542,7 +617,16 @@ def assign_text_labels(
         used_prints.add(print_index)
         used_structures.add(structure_index)
         assignments[designations[print_index].text] = structures[structure_index][0]
+    return assignments, used_prints, used_structures
 
+
+def _recover_centred_captions(
+    designations: list[TextDesignation],
+    structures: list[tuple[str, tuple[float, float, float, float]]],
+    assignments: dict[str, str],
+    used_prints: set[int],
+    used_structures: set[int],
+) -> None:
     # A caption the first pass could not place may still be centred over an
     # unused drawing instead of under it: CN121717757A p32 prints one column's
     # caption below its structure and the middle column's 7 pt above it. The
@@ -557,7 +641,7 @@ def assign_text_labels(
                 continue
             if _under_gap(designation.bbox, bbox) is None:
                 continue
-            gap = _box_gap(designation.bbox, bbox)
+            gap = geometry.gap(designation.bbox, bbox)
             if gap > _FOOT_MIN_REACH:
                 continue
             if best is None or gap < best[0]:
@@ -567,6 +651,29 @@ def assign_text_labels(
         used_prints.add(print_index)
         used_structures.add(best[1])
         assignments[designation.text] = structures[best[1]][0]
+
+
+def assign_text_labels(
+    structures: list[tuple[str, tuple[float, float, float, float]]],
+    designations: list[TextDesignation],
+    *,
+    max_gap: float = 120.0,
+) -> TextLabelAssignment:
+    """Match a page's printed designations to the drawings beside them.
+
+    Every pairing is a distance: the print sits at the head of a drawing and
+    beside it, so the horizontal gap is what separates two candidates. The page
+    is matched as a whole — a drawing carries one number and a number names one
+    drawing — and the closest pairs are taken first, so a number printed in the
+    gutter between two columns keeps the drawing of its own column.
+    """
+    pairs = _candidate_pairs(structures, designations, max_gap)
+    assignments, used_prints, used_structures = _greedy_match(
+        pairs, designations, structures
+    )
+    _recover_centred_captions(
+        designations, structures, assignments, used_prints, used_structures
+    )
     contested = tuple(
         designation.text
         for index, designation in enumerate(designations)

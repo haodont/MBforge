@@ -17,7 +17,6 @@ from mbforge.domain.types import DetectionSource
 from mbforge.service.pipeline.extract.text import (
     ExtractedDocument,
     PageContent,
-    TextSpan,
 )
 from mbforge.service.use_cases.documents.pdf_layout import build_document_overlay
 from tests.unit.v2_artifact_helpers import publish_v2_run
@@ -128,14 +127,22 @@ def test_overlay_serves_blocks_and_molecules_from_one_read(tmp_path: Path) -> No
             PageContent(
                 page_num=1,
                 text="text",
-                text_spans=[TextSpan("text", (10.0, 20.0, 30.0, 50.0))],
+                regions=[
+                    {
+                        "region_id": "r0",
+                        "kind": "text",
+                        "type": "text",
+                        "bbox": [10.0, 20.0, 30.0, 50.0],
+                        "reading_order": 0,
+                        "text": "text",
+                    }
+                ],
             )
         ],
     )
     publish_v2_run(
         tmp_path,
         DOC,
-        "run-1",
         extracted,
         [
             Molecule(

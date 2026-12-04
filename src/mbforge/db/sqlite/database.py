@@ -1,7 +1,7 @@
 """SQLite database manager — schema creation and connection management.
 
 A single unified database per library (``{root}/library.db``)
-holds all business tables: ingest queue,
+holds all business tables: jobs,
 semantic cache, molecules, images, relations, detections, evidence, and
 the FTS5 search index.
 """
@@ -11,10 +11,11 @@ from __future__ import annotations
 import functools
 import sqlite3
 import threading
-from collections.abc import Iterable, Iterator
-from contextlib import contextmanager
+import weakref
+from collections.abc import Iterator
+from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
 from mbforge.db.sqlite.schema import (
     _KB_SCHEMA,
@@ -26,31 +27,35 @@ from mbforge.db.sqlite.schema import (
     _REVIEW_V12_SCHEMA,
     _SOURCE_EVIDENCE_SCHEMA,
 )
-from mbforge.domain.molecule import Molecule
 from mbforge.foundation.logger import get_logger
 
 logger = get_logger("mbforge.db.sqlite.database")
 
 
-# Terminal states of an ``ingest_queue`` row. A terminal row is never
-# claimed, reclaimed, or transitioned again; the worker and the pipeline
-# router share this definition so the queue state machine has a single
-# source of truth.
+# Terminal states of a ``jobs`` row. A terminal job is never claimed,
+# reclaimed, or transitioned again; the worker and the pipeline router share
+# this definition so the queue state machine has a single source of truth.
 #
-# Bumped whenever a retired stage must be dropped from persisted queue DAGs
-# (see ``DatabaseManager._migrate_ingest_dag``).
+# Bumped whenever the persisted ingest state changes shape. Jobs are
+# disposable runtime state, so a version bump rebuilds them instead of
+# transforming rows; the canonical DDL in ``schema.py`` is the only shape.
 #
 # 1 — removed the retired ``detection`` node (molecule detection moved into
 #     ``extract``).
 # 2 — removed the retired ``join`` node (extract persists evidence directly).
-_INGEST_DAG_VERSION = 2
-
-#: Retired stage names, removed from any persisted queue DAG.
-_RETIRED_STAGES = ("detection", "join")
+# 3 — replaced per-run queue rows (``run_id``, ``ingest_runs``) with the
+#     document-scoped pipeline state (``(doc_id, stage)`` + ``attempt``).
+# 4 — replaced per-stage queue rows/DAG/attempt with one ``jobs`` row per
+#     processing generation plus ``job_logs``; documents point at
+#     ``current_job_id``.
+_INGEST_DAG_VERSION = 4
 
 
 class DatabaseManager:
     """Manages SQLite connections to the library's unified database."""
+
+    #: Managers alive in this process; ``close_all`` walks them at shutdown.
+    _instances: ClassVar[weakref.WeakSet[DatabaseManager]] = weakref.WeakSet()
 
     def __init__(self, library_root: str | Path) -> None:
         from mbforge.foundation.layout import LibraryLayout
@@ -69,6 +74,7 @@ class DatabaseManager:
         # them (check_same_thread defaults to True), so a single shared
         # connection cannot safely be handed across asyncio thread pools.
         self._local = threading.local()
+        DatabaseManager._instances.add(self)
 
     @staticmethod
     def molecule_schema() -> str:
@@ -81,162 +87,6 @@ class DatabaseManager:
             + _PATENT_ANALYSIS_SCHEMA
             + _RELATION_SCHEMA
             + _MOL_FTS
-        )
-
-    @staticmethod
-    def delete_molecule_records(
-        conn: sqlite3.Connection, mol_ids: Iterable[str]
-    ) -> int:
-        """Delete molecule rows and all rows owned by those molecule IDs."""
-        ids = sorted({mol_id for mol_id in mol_ids if mol_id})
-        if not ids:
-            return 0
-        # SQLite's default ``SQLITE_MAX_VARIABLE_NUMBER`` is 999; building
-        # ``IN (?, ?, ...)`` placeholders with more ids would raise
-        # ``OperationalError: too many SQL variables``. We chunk the
-        # pre-check SELECT and the deletes so this routine works for
-        # arbitrarily large selections.
-        chunk_size = 500
-        # The pre-check SELECT must be chunked for the same reason: with more
-        # than 999 ids the placeholder list would exceed the variable limit.
-        actual_ids: list[str] = []
-        for start in range(0, len(ids), chunk_size):
-            chunk = ids[start : start + chunk_size]
-            chunk_placeholders = ",".join("?" for _ in chunk)
-            rows = conn.execute(
-                f"SELECT mol_id FROM molecules WHERE mol_id IN ({chunk_placeholders})",
-                chunk,
-            ).fetchall()
-            actual_ids.extend(row[0] for row in rows)
-        if not actual_ids:
-            return 0
-
-        def _chunked(table: str, where: str, params: list[str]) -> None:
-            for start in range(0, len(params), chunk_size):
-                chunk = params[start : start + chunk_size]
-                chunk_placeholders = ",".join("?" for _ in chunk)
-                conn.execute(
-                    f"DELETE FROM {table} WHERE {where} IN ({chunk_placeholders})",
-                    chunk,
-                )
-
-        _chunked("molecule_images", "mol_id", actual_ids)
-        _chunked("molecule_detections", "mol_id", actual_ids)
-        _chunked("molecules", "mol_id", actual_ids)
-        # This FTS table uses molecules as external content. Rebuilding after
-        # the base rows are gone is reliable across SQLite/FTS5 versions,
-        # whereas the incremental external-content delete syntax is not.
-        conn.execute("INSERT INTO mol_search(mol_search) VALUES ('rebuild')")
-        return len(actual_ids)
-
-    @staticmethod
-    def delete_molecule_from_mol_search(conn: sqlite3.Connection, mol_id: str) -> None:
-        """Remove a molecule's old entries from the external-content FTS5 index.
-
-        Must be called **before** updating ``molecules`` for an existing row:
-        FTS5 external-content DELETE uses the current content-table values to
-        decide which terms to remove, so the old content must still be present
-        when this runs. The operation is a no-op if the molecule has not been
-        indexed yet.
-        """
-        row = conn.execute(
-            "SELECT rowid FROM molecules WHERE mol_id = ?", (mol_id,)
-        ).fetchone()
-        if row is None:
-            return
-        # Query the FTS5 shadow table; ``SELECT ... FROM mol_search`` would
-        # return rows for any rowid that exists in the external content table.
-        existing = conn.execute(
-            "SELECT 1 FROM mol_search_docsize WHERE rowid = ?", (row["rowid"],)
-        ).fetchone()
-        if existing is not None:
-            conn.execute("DELETE FROM mol_search WHERE rowid = ?", (row["rowid"],))
-
-    @staticmethod
-    def sync_molecule_to_mol_search(conn: sqlite3.Connection, mol_id: str) -> None:
-        """Insert/refresh a single molecule row in the external-content FTS5 index.
-
-        Must be called **after** ``molecules`` has been written with its latest
-        ``name``, ``notes``, and ``smiles``. For UPDATEs callers must first run
-        ``delete_molecule_from_mol_search`` while the old row content is still
-        in place. The operation is idempotent.
-        """
-        row = conn.execute(
-            "SELECT rowid, name, notes, smiles FROM molecules WHERE mol_id = ?",
-            (mol_id,),
-        ).fetchone()
-        if row is None:
-            return
-        conn.execute(
-            "INSERT INTO mol_search(rowid, name, notes, smiles) VALUES (?, ?, ?, ?)",
-            (row["rowid"], row["name"], row["notes"], row["smiles"]),
-        )
-
-    @staticmethod
-    def sync_molecule_fingerprint(conn: sqlite3.Connection, mol_id: str) -> None:
-        """Compute and store the Morgan fingerprint for a molecule.
-
-        Uses the ``smiles`` column as the fingerprint source. If RDKit cannot
-        parse the SMILES, ``fingerprint`` is left unchanged (or NULL) and a
-        warning is logged. The operation is idempotent.
-        """
-        row = conn.execute(
-            "SELECT smiles FROM molecules WHERE mol_id = ?", (mol_id,)
-        ).fetchone()
-        if row is None or not row["smiles"]:
-            return
-        mol = Molecule(mol_id="", canonical_smiles=row["smiles"])
-        fp = mol.fingerprint
-        if fp is None:
-            logger.warning("Failed to compute fingerprint for %s", mol_id)
-            return
-        conn.execute(
-            "UPDATE molecules SET fingerprint = ? WHERE mol_id = ?",
-            (fp, mol_id),
-        )
-
-    @staticmethod
-    def delete_document_molecule_data(conn: sqlite3.Connection, doc_id: str) -> int:
-        """Remove a document's evidence and orphaned molecule rows."""
-        candidate_rows = conn.execute(
-            """
-            SELECT mol_id FROM molecules WHERE source_doc = ?
-            UNION
-            SELECT mol_id FROM molecule_detections WHERE doc_id = ? AND mol_id IS NOT NULL
-            """,
-            (doc_id, doc_id),
-        ).fetchall()
-        candidates = [row[0] for row in candidate_rows if row[0]]
-
-        conn.execute("DELETE FROM source_evidence WHERE doc_id = ?", (doc_id,))
-        conn.execute("DELETE FROM molecule_detections WHERE doc_id = ?", (doc_id,))
-        # Printed readings are document-scoped and have no molecule FK, so they
-        # are cleared here explicitly: a deleted document must not leave
-        # citable readings behind.
-        conn.execute("DELETE FROM measurement_attribution WHERE doc_id = ?", (doc_id,))
-        conn.execute("DELETE FROM measurements WHERE doc_id = ?", (doc_id,))
-        # Pipeline-generated review items are re-derived on every ingest;
-        # leaving them behind would present stale queue entries for a
-        # document whose molecule rows no longer exist.
-        conn.execute("DELETE FROM review_items WHERE doc_id = ?", (doc_id,))
-
-        if not candidates:
-            return 0
-        placeholders = ",".join("?" for _ in candidates)
-        orphan_rows = conn.execute(
-            f"""
-            SELECT m.mol_id
-            FROM molecules m
-            WHERE m.mol_id IN ({placeholders})
-              AND (m.source_doc = ? OR m.source_doc IS NULL)
-              AND NOT EXISTS (
-                SELECT 1 FROM molecule_detections d WHERE d.mol_id = m.mol_id
-              )
-            """,
-            candidates + [doc_id],
-        ).fetchall()
-        return DatabaseManager.delete_molecule_records(
-            conn, [row[0] for row in orphan_rows]
         )
 
     @classmethod
@@ -259,14 +109,20 @@ class DatabaseManager:
                 # unavailable OS temp directory otherwise fails with "unable to
                 # open database file" on this filesystem.
                 conn.execute("PRAGMA temp_store=MEMORY")
-                conn.executescript(_KB_SCHEMA)
+                # The API thread, the queue worker and the pipeline share this
+                # file; wait for a writer instead of failing immediately with
+                # "database is locked".
+                conn.execute("PRAGMA busy_timeout=5000")
                 # Collections were removed; drop the retired tables from any
                 # existing library database.
                 conn.executescript(
                     "DROP TABLE IF EXISTS collection_documents;"
                     "DROP TABLE IF EXISTS collections;"
                 )
+                # The job-table rebuild must run before the canonical DDL:
+                # older queue/log shapes do not match the current indexes.
                 self._migrate_ingest_dag(conn)
+                conn.executescript(_KB_SCHEMA)
                 conn.executescript(DatabaseManager.molecule_schema())
                 self._migrate_molecule_schema(conn)
                 conn.commit()
@@ -277,32 +133,35 @@ class DatabaseManager:
 
     @staticmethod
     def _migrate_ingest_dag(conn: sqlite3.Connection) -> None:
-        """Drop retired stage nodes from a persisted ingest queue DAG.
+        """Rebuild the disposable ingest state for job-scoped rows.
 
-        Molecule detection now lives inside the Extract stage, and Extract
-        persists its own evidence — so a leftover ``detection`` or ``join`` node
-        would keep its document stuck forever: the stale edge stops
-        ``advance_dependents`` from ever promoting the next stage, and
-        ``all_stages_done`` can never be true because the retired node is never
-        ``done``. Runs once per database file.
+        Jobs, stage dependencies and logs are runtime state: an older database
+        carries per-stage queue rows, an attempt generation and a DAG table
+        this DAO cannot read. Recreate them from the canonical DDL instead of
+        transforming them, add ``documents.current_job_id`` and drop the
+        retired ``documents.attempt``. Runs once per database file.
         """
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version >= _INGEST_DAG_VERSION:
             return
-        placeholders = ", ".join("?" for _ in _RETIRED_STAGES)
-        conn.execute(
-            "DELETE FROM ingest_stage_deps "
-            f"WHERE stage IN ({placeholders}) OR depends_on IN ({placeholders})",
-            (*_RETIRED_STAGES, *_RETIRED_STAGES),
+        conn.executescript(
+            "DROP TABLE IF EXISTS ingest_queue;"
+            "DROP TABLE IF EXISTS ingest_stage_deps;"
+            "DROP TABLE IF EXISTS ingest_runs;"
+            "DROP TABLE IF EXISTS ingest_logs;"
+            "DROP TABLE IF EXISTS jobs;"
+            "DROP TABLE IF EXISTS job_logs;"
         )
-        conn.execute(
-            f"DELETE FROM ingest_queue WHERE stage IN ({placeholders})",
-            _RETIRED_STAGES,
-        )
+        conn.executescript(_KB_SCHEMA)
+        document_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(documents)").fetchall()
+        }
+        if document_columns and "current_job_id" not in document_columns:
+            conn.execute("ALTER TABLE documents ADD COLUMN current_job_id TEXT")
+        if document_columns and "attempt" in document_columns:
+            conn.execute("ALTER TABLE documents DROP COLUMN attempt")
         conn.execute(f"PRAGMA user_version = {_INGEST_DAG_VERSION}")
-        logger.info(
-            "Ingest DAG migrated: removed retired stages %s", list(_RETIRED_STAGES)
-        )
+        logger.info("Ingest state migrated to job-scoped rows")
 
     @staticmethod
     def _migrate_molecule_schema(conn: sqlite3.Connection) -> None:
@@ -348,6 +207,26 @@ class DatabaseManager:
                 "CREATE INDEX IF NOT EXISTS idx_se_doc_page_order "
                 "ON source_evidence(doc_id, page, reading_order)"
             )
+        document_columns = {
+            row[1] for row in conn.execute("PRAGMA table_info(documents)").fetchall()
+        }
+        if document_columns and "language" not in document_columns:
+            conn.execute(
+                "ALTER TABLE documents ADD COLUMN language TEXT NOT NULL DEFAULT ''"
+            )
+            conn.execute("ALTER TABLE documents ADD COLUMN has_text_layer INTEGER")
+            conn.execute(
+                "ALTER TABLE documents ADD COLUMN family_of TEXT NOT NULL DEFAULT ''"
+            )
+            logger.info("Migrated documents: added language/has_text_layer/family_of")
+        if document_columns and "family_keys" not in document_columns:
+            # The comparison keys behind ``family_of``: the printed
+            # application/priority digits, so a family link survives a language
+            # the text reader cannot read (Korean Hangul, say).
+            conn.execute(
+                "ALTER TABLE documents ADD COLUMN family_keys TEXT NOT NULL DEFAULT ''"
+            )
+            logger.info("Migrated documents: added family_keys")
         conn.execute("DROP TABLE IF EXISTS text_molecule_links")
         conn.execute("DROP TABLE IF EXISTS evidence")
 
@@ -355,10 +234,10 @@ class DatabaseManager:
         """Return a per-thread SQLite connection for the unified database.
 
         Connections are lazily created and bound to the calling thread so that
-        ``connection()`` / ``transaction()`` can safely be used
-        across ``asyncio.to_thread`` or other thread-pool boundaries. A
-        per-thread refcount keeps the connection open during nested context
-        manager entries and closes it once the outermost one exits.
+        ``connection()`` can safely be used across ``asyncio.to_thread`` or
+        other thread-pool boundaries. The connection stays open across scopes
+        (a pooled thread reuses it) until :meth:`close` /
+        :meth:`close_all` runs or the thread itself exits.
         """
         if not hasattr(self._local, "conn") or self._local.conn is None:
             self._local.conn = sqlite3.connect(str(self._db_path))
@@ -369,30 +248,23 @@ class DatabaseManager:
             # OS temp directory cannot fail a delete with "unable to open
             # database file".
             self._local.conn.execute("PRAGMA temp_store=MEMORY")
-            self._local.refcount = 0
+            self._local.conn.execute("PRAGMA busy_timeout=5000")
         return self._local.conn
 
     @contextmanager
     def _shared_connection(self) -> Iterator[sqlite3.Connection]:
         """Yield the current thread's connection for the unified database.
 
-        Nested entries share the same physical connection *within* the calling
-        thread, matching the previous refcounted behavior without pinning a
-        connection to one thread.
+        Every scope commits on success and rolls back on failure. Nested
+        scopes share the same physical connection within the calling thread.
         """
         conn = self._thread_connection()
-        self._local.refcount += 1
         try:
             yield conn
             conn.commit()
         except Exception:
             conn.rollback()
             raise
-        finally:
-            self._local.refcount -= 1
-            if self._local.refcount <= 0:
-                conn.close()
-                self._local.conn = None
 
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
@@ -401,16 +273,26 @@ class DatabaseManager:
         with self._shared_connection() as conn:
             yield conn
 
-    @contextmanager
-    def transaction(self) -> Iterator[sqlite3.Connection]:
-        """Transaction over the unified library database.
+    def close(self) -> None:
+        """Close this manager's connection for the calling thread."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.close()
+            self._local.conn = None
 
-        Yields the one physical connection, so a failure anywhere rolls back
-        every write made inside the block.
+    @classmethod
+    def close_all(cls) -> None:
+        """Close every manager's connection cached on the calling thread.
+
+        Call after worker pools have drained: another thread's connection can
+        only be closed by that thread, so its own exit releases it.
         """
-        self.initialize()
-        with self._shared_connection() as conn:
-            yield conn
+        for manager in list(cls._instances):
+            manager.close()
+
+    def __del__(self) -> None:
+        with suppress(Exception):
+            self.close()
 
     def execute(
         self,
@@ -419,16 +301,16 @@ class DatabaseManager:
     ) -> list[sqlite3.Row]:
         """Execute a single statement and return all rows.
 
-        Convenience helper for simple CRUD operations. For multi-statement
-        transactions prefer ``transaction()``.
+        Convenience helper for simple CRUD operations. Wrap several statements
+        in one ``connection()`` scope when they must commit together.
         """
         parameters = parameters or ()
         with self.connection() as conn:
             return conn.execute(sql, parameters).fetchall()
 
     def count_documents(self) -> int:
-        """Return the number of documents currently tracked in the ingest queue."""
-        rows = self.execute("SELECT COUNT(*) as cnt FROM ingest_queue")
+        """Return the number of documents currently tracked in the library."""
+        rows = self.execute("SELECT COUNT(*) as cnt FROM documents")
         return rows[0]["cnt"] if rows else 0
 
     def count_molecules(self) -> int:
@@ -441,11 +323,10 @@ class DatabaseManager:
         return self._db_path
 
 
-def record_ingest_event(
+def record_job_event(
     db: DatabaseManager,
     *,
-    task_id: str,
-    run_id: str | None = None,
+    job_id: str,
     doc_id: str | None,
     stage: str,
     level: str,
@@ -453,7 +334,7 @@ def record_ingest_event(
     data: dict[str, Any] | None = None,
     update_stage: str | None = None,
 ) -> None:
-    """Write a pipeline event to the ``ingest_logs`` table.
+    """Write a pipeline event to ``job_logs`` and mirror stage progress.
 
     This is the persistence target for ``runner._maybe_record``. Failures are
     swallowed by the caller so a logging problem never crashes the pipeline.
@@ -462,9 +343,8 @@ def record_ingest_event(
     (the runner validates it against the stage registry); storage does not
     know pipeline stage names.
 
-    The queue node's ``status`` is intentionally **not** written here: the
-    worker/DAO owns it (``set_node_status``/``advance_dependents``), so this
-    event sink cannot race the claim/finalize path.
+    The job's terminal ``status`` is intentionally **not** written here: the
+    worker/DAO owns it, so this event sink cannot race the claim/finalize path.
     """
     import json
     import time
@@ -475,31 +355,30 @@ def record_ingest_event(
             data_json = json.dumps(data, ensure_ascii=False) if data else None
             conn.execute(
                 """
-                INSERT INTO ingest_logs
-                    (doc_id, stage, level, message, ts_ms, task_id, run_id, data)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO job_logs
+                    (job_id, doc_id, stage, level, message, ts_ms, data)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
+                    job_id,
                     doc_id or "",
                     stage,
                     level,
                     message,
                     int(time.time() * 1000),
-                    task_id,
-                    run_id,
                     data_json,
                 ),
             )
             if update_stage is not None:
                 conn.execute(
                     """
-                    UPDATE ingest_queue
+                    UPDATE jobs
                     SET stage = COALESCE(?, stage),
-                        updated_at = datetime('now')
-                    WHERE id = ?
+                        updated_at = ?
+                    WHERE id = ? AND status = 'processing'
                     """,
-                    (update_stage, task_id),
+                    (update_stage, int(time.time()), job_id),
                 )
-        logger.debug("Recorded ingest event for %s: %s", task_id, message)
+        logger.debug("Recorded job event for %s: %s", job_id, message)
     except Exception as exc:  # noqa: BLE001
-        logger.warning("Failed to record ingest event for %s: %s", task_id, exc)
+        logger.warning("Failed to record job event for %s: %s", job_id, exc)

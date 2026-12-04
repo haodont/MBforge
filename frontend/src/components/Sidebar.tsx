@@ -1,6 +1,6 @@
 import { useNavigate } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { FlaskIcon, SettingsIcon, FileTextIcon, QueueIcon, CheckIcon } from './icons'
+import { FlaskIcon, FileTextIcon, QueueIcon, CheckIcon, ChatIcon, SettingsIcon } from './icons'
 import { Button } from '@/components/ui'
 import { useAppContext } from '@/context/AppContext'
 
@@ -9,6 +9,7 @@ const resources = [
   { id: 'molecules', path: '/molecules', icon: FlaskIcon },
   { id: 'queue', path: '/queue', icon: QueueIcon },
   { id: 'review', path: '/review', icon: CheckIcon },
+  { id: 'agent', path: '/agent', icon: ChatIcon },
 ]
 
 export default function Sidebar({ current }: { current: string }) {
@@ -32,8 +33,8 @@ export default function Sidebar({ current }: { current: string }) {
       <div className="app-sidebar__spacer" />
       <div className="app-sidebar__library"><span className="research-model-dot is-configured" /><span title={libraryRoot}>{libraryName}</span></div>
       <nav className="app-sidebar__nav" aria-label={t('research.support')}>
-        <Button variant="ghost" className={'app-sidebar__nav-button' + (current === 'docs' ? ' is-active' : '')} ariaLabel={t('nav.docs')} ariaPressed={current === 'docs'} onClick={() => go('/docs')} icon={<FileTextIcon size={18} />}><span>{t('nav.docs')}</span></Button>
         <Button variant="ghost" className={'app-sidebar__nav-button' + (current === 'settings' ? ' is-active' : '')} ariaLabel={t('nav.settings')} ariaPressed={current === 'settings'} onClick={() => go('/settings')} icon={<SettingsIcon size={18} />}><span>{t('nav.settings')}</span></Button>
+        <Button variant="ghost" className={'app-sidebar__nav-button' + (current === 'docs' ? ' is-active' : '')} ariaLabel={t('nav.docs')} ariaPressed={current === 'docs'} onClick={() => go('/docs')} icon={<FileTextIcon size={18} />}><span>{t('nav.docs')}</span></Button>
       </nav>
     </aside>
   )

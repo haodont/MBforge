@@ -5,73 +5,56 @@ other runtime logic live in :mod:`mbforge.db.sqlite.database`.
 """
 
 _KB_SCHEMA = """
--- Ingest queue and logs
-CREATE TABLE IF NOT EXISTS ingest_queue (
+-- Document processing jobs: one row per processing generation. The partial
+-- unique index guarantees at most one live job per document. ``start_stage``
+-- selects the stage suffix this job runs; ``stage`` is current progress.
+CREATE TABLE IF NOT EXISTS jobs (
     id TEXT PRIMARY KEY,
+    doc_id TEXT NOT NULL,
     file_path TEXT NOT NULL,
-    doc_id TEXT,
-    status TEXT DEFAULT 'pending',
-    claimed_by TEXT,
-    heartbeat_ts TEXT,
-    stage TEXT,
-    run_id TEXT,
-    retry_count INTEGER DEFAULT 0,
-    error TEXT,
-    created_at TEXT DEFAULT (datetime('now')),
-    updated_at TEXT DEFAULT (datetime('now'))
-);
--- Stage DAG edges: one row per (node -> prerequisite). A node in
--- ``ingest_queue`` (status ``blocked``) becomes ``pending`` only once every
--- prerequisite has succeeded (see infra/ingest/queue.advance_dependents).
-CREATE TABLE IF NOT EXISTS ingest_stage_deps (
-    doc_id TEXT NOT NULL,
-    run_id TEXT NOT NULL,
+    start_stage TEXT NOT NULL,
     stage TEXT NOT NULL,
-    depends_on TEXT NOT NULL,
-    PRIMARY KEY (doc_id, run_id, stage, depends_on)
+    status TEXT NOT NULL DEFAULT 'pending',
+    error TEXT,
+    retry_count INTEGER NOT NULL DEFAULT 0,
+    locked_at INTEGER,
+    heartbeat_at INTEGER,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
 );
--- One row per (document, run): owns the attempt's run_id and the
--- exactly-once publication guard (``finalized``) so concurrent final-node
--- completions cannot promote the same run twice.
-CREATE TABLE IF NOT EXISTS ingest_runs (
-    doc_id TEXT NOT NULL,
-    run_id TEXT NOT NULL,
-    finalized INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT DEFAULT (datetime('now')),
-    PRIMARY KEY (doc_id, run_id)
-);
-CREATE TABLE IF NOT EXISTS ingest_logs (
+CREATE UNIQUE INDEX IF NOT EXISTS jobs_one_live_per_doc
+    ON jobs(doc_id)
+    WHERE status IN ('pending', 'processing', 'finalizing');
+CREATE INDEX IF NOT EXISTS idx_jobs_status ON jobs(status);
+CREATE INDEX IF NOT EXISTS idx_jobs_doc ON jobs(doc_id, created_at);
+CREATE TABLE IF NOT EXISTS job_logs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
+    job_id TEXT NOT NULL,
     doc_id TEXT NOT NULL,
     stage TEXT,
     level TEXT DEFAULT 'info',
     message TEXT,
     ts_ms INTEGER,
-    task_id TEXT,
-    run_id TEXT,
     data TEXT
 );
-CREATE INDEX IF NOT EXISTS idx_il_run ON ingest_logs(doc_id, run_id);
-CREATE INDEX IF NOT EXISTS idx_iq_status ON ingest_queue(status);
-CREATE INDEX IF NOT EXISTS idx_iq_doc ON ingest_queue(doc_id, run_id);
--- One queue node per (document, run, stage): lets a re-enqueue be idempotent
--- via INSERT OR IGNORE.
-CREATE UNIQUE INDEX IF NOT EXISTS uq_iq_doc_run_stage
-    ON ingest_queue(doc_id, run_id, stage)
-    WHERE doc_id IS NOT NULL AND run_id IS NOT NULL AND stage IS NOT NULL;
-CREATE INDEX IF NOT EXISTS idx_isd_stage ON ingest_stage_deps(doc_id, run_id, stage);
-CREATE INDEX IF NOT EXISTS idx_il_doc ON ingest_logs(doc_id);
--- Library documents. doc_id is the SHA-256 hex digest of the document's bytes,
--- so the primary key doubles as the content address: identical bytes always
--- map to one row. file_name is UNIQUE — the library rejects two documents that
--- share a name — which is why no filename scan is needed to enforce it.
+CREATE INDEX IF NOT EXISTS idx_job_logs_job ON job_logs(job_id, id);
+CREATE INDEX IF NOT EXISTS idx_job_logs_doc ON job_logs(doc_id, ts_ms);
+-- Library documents. doc_id is the content-address prefix of the file bytes,
+-- so identical bytes always map to one row. file_name is UNIQUE — the library
+-- rejects two documents that share a name. ``current_job_id`` points at the
+-- most recently created job; job status is the runtime source of truth.
 CREATE TABLE IF NOT EXISTS documents (
     doc_id TEXT PRIMARY KEY,
     file_name TEXT NOT NULL UNIQUE,
     title TEXT NOT NULL DEFAULT '',
     page_count INTEGER NOT NULL DEFAULT 0,
     status TEXT NOT NULL DEFAULT 'pending',
-    created_at TEXT NOT NULL
+    created_at TEXT NOT NULL,
+    language TEXT NOT NULL DEFAULT '',
+    has_text_layer INTEGER,
+    family_of TEXT NOT NULL DEFAULT '',
+    family_keys TEXT NOT NULL DEFAULT '',
+    current_job_id TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_documents_created ON documents(created_at);
 """
@@ -131,6 +114,7 @@ CREATE INDEX IF NOT EXISTS idx_m_source ON molecules(source_doc);
 CREATE INDEX IF NOT EXISTS idx_m_status ON molecules(status);
 CREATE INDEX IF NOT EXISTS idx_m_type ON molecules(source_type);
 CREATE INDEX IF NOT EXISTS idx_m_canonical ON molecules(canonical_smiles);
+CREATE INDEX IF NOT EXISTS idx_m_created ON molecules(created_at DESC, mol_id ASC);
 CREATE INDEX IF NOT EXISTS idx_mi_mol ON molecule_images(mol_id);
 CREATE INDEX IF NOT EXISTS idx_md_doc_page ON molecule_detections(doc_id, page);
 CREATE INDEX IF NOT EXISTS idx_md_mol ON molecule_detections(mol_id);
@@ -183,6 +167,27 @@ CREATE INDEX IF NOT EXISTS idx_se_doc_page_kind
 -- ensured the reading_order column exists on a pre-existing database.
 CREATE INDEX IF NOT EXISTS idx_se_doc_bbox
     ON source_evidence(doc_id, bbox_x0, bbox_y0, bbox_x1, bbox_y1);
+
+-- Per-cell OCR provenance for a table evidence row. ``source_evidence.raw_text``
+-- stays the table's Markdown; this table keeps the independent cell read and the
+-- recognizer confidence behind every cell, plus the source that won
+-- (cell / line / molecule / empty).
+CREATE TABLE IF NOT EXISTS table_cell_ocr (
+    evidence_id TEXT NOT NULL,
+    doc_id TEXT NOT NULL,
+    page INTEGER NOT NULL CHECK (page >= 1),
+    row_idx INTEGER NOT NULL CHECK (row_idx >= 0),
+    col_idx INTEGER NOT NULL CHECK (col_idx >= 0),
+    text TEXT NOT NULL DEFAULT '',
+    confidence REAL,
+    source TEXT NOT NULL DEFAULT '',
+    created_at TEXT DEFAULT (datetime('now')),
+    PRIMARY KEY (evidence_id, row_idx, col_idx)
+);
+CREATE INDEX IF NOT EXISTS idx_tco_doc_page
+    ON table_cell_ocr(doc_id, page);
+CREATE INDEX IF NOT EXISTS idx_tco_evidence
+    ON table_cell_ocr(evidence_id);
 """
 
 # Append-only molecule corrections and the unified review queue.
@@ -222,6 +227,8 @@ CREATE TABLE IF NOT EXISTS review_items (
 );
 CREATE INDEX IF NOT EXISTS idx_ri_status_kind ON review_items(status, kind);
 CREATE INDEX IF NOT EXISTS idx_ri_doc ON review_items(doc_id);
+CREATE INDEX IF NOT EXISTS idx_ri_created
+    ON review_items(created_at DESC, item_id ASC);
 """
 
 # Patent activity readings as first-class rows.
@@ -279,7 +286,6 @@ CREATE TABLE IF NOT EXISTS measurements (
     evidence_grade TEXT NOT NULL DEFAULT 'measured',
     review_status TEXT NOT NULL DEFAULT 'pending',
     linking_status TEXT NOT NULL DEFAULT 'pending',
-    run_id TEXT,
     created_at TEXT DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS idx_meas_doc ON measurements(doc_id);
@@ -287,6 +293,10 @@ CREATE INDEX IF NOT EXISTS idx_meas_target ON measurements(target);
 CREATE INDEX IF NOT EXISTS idx_meas_assay ON measurements(assay_description);
 CREATE INDEX IF NOT EXISTS idx_meas_doc_order
     ON measurements(doc_id, page_num, table_idx, row_idx);
+CREATE INDEX IF NOT EXISTS idx_meas_doc_status
+    ON measurements(doc_id, review_status);
+CREATE INDEX IF NOT EXISTS idx_meas_doc_metric
+    ON measurements(doc_id, metric COLLATE NOCASE);
 CREATE INDEX IF NOT EXISTS idx_meas_grade ON measurements(evidence_grade);
 
 CREATE TABLE IF NOT EXISTS measurement_attribution (

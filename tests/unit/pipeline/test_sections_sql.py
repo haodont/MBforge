@@ -5,16 +5,17 @@ from __future__ import annotations
 import pytest
 
 from mbforge.domain.evidence import SourceEvidence
-from mbforge.domain.evidence_kind import IMAGE, TEXT, register_kinds
+from mbforge.domain.evidence_kind import IMAGE, MOLECULE, TEXT, register_kinds
 from mbforge.service.pipeline.patent.sections import (
     match_assay_heading,
     match_section_heading,
     parse_source_evidence_sections,
+    section_ids_by_row,
 )
 
 # Producer labels are registered where they are minted; declare the ones this
 # module mints so the file is order-independent.
-register_kinds({"text": TEXT, "figcx": IMAGE})
+register_kinds({"text": TEXT, "figcx": IMAGE, "mol": MOLECULE})
 
 DOC = "doc-sections"
 
@@ -83,6 +84,32 @@ def test_section_heading_recognition_covers_locales_and_prose() -> None:
 
     assert [section.kind for section in sections] == ["bioassay", "bioassay"]
     assert "抑制活性" in sections[0].title
+
+
+def test_rows_belong_to_the_section_whose_heading_precedes_them() -> None:
+    """Molecule rows follow printed order: the last heading before them owns
+    them, and rows before the first heading stay unassigned."""
+    blocks = [
+        _block(1, "", kind="mol", bbox=(10.0, 100.0, 30.0, 110.0)),
+        _block(1, "摘要文字。", bbox=(10.0, 90.0, 40.0, 100.0)),
+        _block(1, "实施例1：化合物1的合成。", bbox=(10.0, 80.0, 40.0, 90.0)),
+        _block(1, "将中间体加入反应瓶。", bbox=(10.0, 70.0, 40.0, 80.0)),
+        _block(1, "", kind="mol", bbox=(10.0, 60.0, 30.0, 70.0)),
+        _block(1, "实施例2：按实施例1方法制备化合物2。", bbox=(10.0, 50.0, 40.0, 60.0)),
+        _block(1, "", kind="mol", bbox=(10.0, 40.0, 30.0, 50.0)),
+        _block(2, "实施例2续。", bbox=(10.0, 90.0, 40.0, 100.0)),
+        _block(2, "", kind="mol", bbox=(10.0, 80.0, 30.0, 90.0)),
+    ]
+    sections = parse_source_evidence_sections(blocks, DOC)
+    assigned = section_ids_by_row(blocks, DOC)
+
+    assert len(assigned) == len(blocks)
+    assert assigned[0] is None
+    assert assigned[4] == sections[0].section_id
+    assert assigned[6] == sections[1].section_id
+    assert assigned[8] == sections[1].section_id
+    assert assigned[2] == sections[0].section_id
+    assert assigned[5] == sections[1].section_id
 
 
 def test_segments_evidence_into_sections_on_headings() -> None:

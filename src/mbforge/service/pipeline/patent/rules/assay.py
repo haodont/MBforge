@@ -26,12 +26,34 @@ _ASSAY_HINT_RE = re.compile(
 _ASSAY_TARGET_RE = re.compile(r"对\s*(?P<target>[A-Za-z][A-Za-z0-9\-]*)")
 
 #: Receptor/cell token named in an English title, e.g. ``MRGPRX2 FLIPR Assay``.
-#: Receptor/cell token. The boundaries are ASCII-aware on purpose: ``\b``
-#: does not fire between ``MRGPRX2`` and the CJK text that follows it, since a
-#: CJK character counts as a word character.
+#: The boundaries are ASCII-aware on purpose: ``\b`` does not fire between
+#: ``MRGPRX2`` and the CJK text that follows it, since a CJK character counts
+#: as a word character. A digit is *one* signal of a receptor token, not a
+#: requirement: targets such as ``EGFR`` carry none. Those are covered by the
+#: configured ``assay_target_tokens`` below, so a generic four-letter word in
+#: a heading (``FLIPR``, ``Assay``, ``Test``) is still never read as a target.
 _ASSAY_TARGET_TOKEN_RE = re.compile(
-    r"(?<![A-Za-z])(?P<target>[A-Z][A-Za-z]*\d[A-Za-z0-9]*)(?![A-Za-z0-9])"
+    r"(?<![A-Za-z0-9-])(?P<target>[A-Z][A-Za-z]*\d[A-Za-z0-9]*)(?![A-Za-z0-9])"
 )
+
+
+def _configured_target(text: str) -> str | None:
+    """Match a configured target name on explicit ASCII/CJK word boundaries.
+
+    Longest-first so ``PD-L1`` wins over a shorter token that shares its
+    prefix, and ``re.escape`` so a configured spelling is always literal.
+    """
+    from mbforge.foundation.config import load_patent_rules
+
+    tokens = sorted(load_patent_rules().assay_target_tokens, key=len, reverse=True)
+    for token in tokens:
+        if not token:
+            continue
+        pattern = rf"(?<![A-Za-z0-9]){re.escape(token)}(?![A-Za-z0-9])"
+        if re.search(pattern, text, re.IGNORECASE):
+            return token
+    return None
+
 
 #: First matching keyword wins (``活性`` fallback stays last).
 _ASSAY_ENDPOINT_MAP = {
@@ -64,10 +86,20 @@ _ASSAY_BLOCK_HEADING_RE = re.compile(
 
 
 def _assay_target(text: str) -> str | None:
-    """The target a heading names, by ``对X`` or by a receptor/cell token."""
+    """The target a heading names, by ``对X`` or by a receptor/cell token.
+
+    ``对X`` is the strongest signal and wins first. Then the explicit configured
+    names — a configured whole token such as ``PD-L1`` must beat the generic
+    shape, which would otherwise read only its ``L1`` suffix. The digit-bearing
+    receptor-token shape is the last fallback for unlisted receptors; it also
+    requires a whole token so assay-platform words never become a target.
+    """
     target_match = _ASSAY_TARGET_RE.search(text)
     if target_match:
         return target_match.group("target")
+    configured = _configured_target(text)
+    if configured is not None:
+        return configured
     token_match = _ASSAY_TARGET_TOKEN_RE.search(text)
     return token_match.group("target") if token_match is not None else None
 

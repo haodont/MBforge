@@ -9,6 +9,9 @@ export const queryKeys = {
   library: {
     all: ['library'] as const,
     status: () => [...queryKeys.library.all, 'status'] as const,
+    /** A bare evidence id resolved to its document, page and bbox. */
+    evidence: (libraryRoot: string, evidenceId: string) =>
+      [...queryKeys.library.all, 'evidence', libraryRoot, evidenceId] as const,
   },
 
   documents: {
@@ -26,8 +29,6 @@ export const queryKeys = {
     all: ['ingest'] as const,
     queue: (libraryRoot: string) =>
       [...queryKeys.ingest.all, 'queue', libraryRoot] as const,
-    stats: (libraryRoot: string) =>
-      [...queryKeys.ingest.all, 'stats', libraryRoot] as const,
     logs: (libraryRoot: string, docId: string) =>
       [...queryKeys.ingest.all, 'logs', libraryRoot, docId] as const,
     workerStatus: () =>
@@ -61,33 +62,8 @@ export const queryKeys = {
       [...queryKeys.molecules.all, 'by-location', libraryRoot, docId, page, bbox] as const,
     descriptors: (smiles: string) =>
       [...queryKeys.molecules.all, 'descriptors', smiles] as const,
-    validation: (smiles: string) =>
-      [...queryKeys.molecules.all, 'validation', smiles] as const,
     svg: (smiles: string, width: number, height: number) =>
       [...queryKeys.molecules.all, 'svg', smiles, width, height] as const,
-  },
-
-  settings: {
-    all: ['settings'] as const,
-    get: () => [...queryKeys.settings.all, 'get'] as const,
-    configDir: () => [...queryKeys.settings.all, 'config-dir'] as const,
-    llmEnv: () => [...queryKeys.settings.all, 'llm-env'] as const,
-  },
-
-  about: {
-    all: ['about'] as const,
-    buildInfo: () => [...queryKeys.about.all, 'build-info'] as const,
-  },
-
-  dirs: {
-    all: ['dirs'] as const,
-    common: () => [...queryKeys.dirs.all, 'common'] as const,
-  },
-
-  models: {
-    all: ['models'] as const,
-    list: () => [...queryKeys.models.all, 'list'] as const,
-    cacheDir: () => [...queryKeys.models.all, 'cache-dir'] as const,
   },
 
   docs: {
@@ -96,9 +72,12 @@ export const queryKeys = {
     page: (slug: string) => [...queryKeys.docs.all, 'page', slug] as const,
   },
 
-  readiness: {
-    all: ['readiness'] as const,
-    summary: () => [...queryKeys.readiness.all, 'summary'] as const,
+  settings: {
+    all: ['settings'] as const,
+    llm: () => [...queryKeys.settings.all, 'llm'] as const,
+    catalog: () => [...queryKeys.settings.all, 'catalog'] as const,
+    provider: (providerId: string) =>
+      [...queryKeys.settings.all, 'catalog', 'provider', providerId] as const,
   },
 
   review: {

@@ -1,8 +1,8 @@
-"""Health check and local model-service status endpoints.
+"""Liveness probe for the local model backends.
 
-Probes local model backends (MolDet, MolParser) and reports their readiness.
-The legacy ``/sidecar`` path names are kept for the frontend model-service
-panel; they do not refer to the removed Node agent.
+The CLI probes ``/api/v1/health`` (and the capability manifest's ``started_at``)
+to decide whether an app process is still serving; model readiness itself is
+reported by the queue's worker status.
 """
 
 from __future__ import annotations
@@ -20,7 +20,7 @@ def _moldet_status() -> str:
     """moldet: status from ResourceManager (covers FT detector + download state)."""
     try:
         return get_runtime().resource_manager.check("moldet").status.value
-    except Exception:
+    except Exception:  # noqa: BLE001 - health probe reports error status instead of raising
         return "error"
 
 
@@ -28,7 +28,7 @@ def _molparser_status() -> str:
     """molparser: backend.health() reports the recognizer readiness."""
     try:
         return get_runtime().molparser.health().get("status", "unknown")
-    except Exception:
+    except Exception:  # noqa: BLE001 - health probe reports error status instead of raising
         return "error"
 
 
@@ -40,42 +40,3 @@ async def health() -> dict:
     }
     overall = "online" if all(s == "ready" for s in statuses.values()) else "partial"
     return {"status": overall, "models": statuses, "resources": {}}
-
-
-@router.get("/sidecar/status")
-async def sidecar_status() -> dict:
-    report = await asyncio.to_thread(get_runtime().resource_manager.check_all)
-    # Reuse the check_all report instead of re-scanning moldet via health().
-    moldet = next((r for r in report.resources if r.id == "moldet"), None)
-    return {
-        "healthy": all(r.status.value == "ready" for r in report.resources),
-        "state": "online",
-        "restart_count": 0,
-        "uptime_secs": 0,
-        "last_error": None,
-        "models": {
-            "moldet": moldet.status.value if moldet is not None else "error",
-            "molparser": _molparser_status(),
-        },
-    }
-
-
-@router.get("/environment/check")
-async def environment_check() -> dict:
-    report = await asyncio.to_thread(get_runtime().resource_manager.check_all)
-    return {
-        "python_version": report.python_version,
-        "gpu_available": report.gpu_available,
-        "gpu_name": report.gpu_name,
-        "cuda_version": report.cuda_version,
-        "resources": [
-            {
-                "id": r.id,
-                "name": r.name,
-                "status": r.status.value,
-                "local_path": r.local_path,
-                "size_mb": r.size_mb,
-            }
-            for r in report.resources
-        ],
-    }

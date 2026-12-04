@@ -6,10 +6,9 @@ process. It owns:
 - a **registry** of bounded thread pools (``POOL_SPECS`` / ``TaskPool``),
   sized from :class:`AppConfig` — adding a pool is one enum member plus one
   spec, not a new singleton getter;
-- **submission** that works from both async code (``await tasks.run(...)``)
-  and from plain sync threads with no running event loop
-  (``tasks.submit(...) -> TaskHandle``, e.g. crop-label OCR inside a pipeline
-  worker thread);
+- **submission** that works from plain sync threads with no running event
+  loop (``tasks.submit(...) -> TaskHandle``, e.g. crop-label OCR inside a
+  pipeline worker thread);
 - **observability** via ``tasks.stats()`` (capacity / running / queued);
 - **graceful drain** via ``tasks.shutdown(timeout)`` covering *all* registered
   pools.
@@ -44,11 +43,10 @@ from mbforge.foundation.config import AppConfig, load_global_config
 
 
 class TaskPool(StrEnum):
-    """Registered pool names. Add a member (plus a ``POOL_SPECS`` entry) to
-    stand up a new managed pool."""
+    """Registered pool names. The pipeline itself runs on one
+    ``asyncio.to_thread`` worker per job; only crop-label OCR keeps a dedicated
+    pool so it stays off the MolParser-feed critical path."""
 
-    PIPELINE = "pipeline"
-    SYNC = "sync"
     OCR = "ocr"
 
 
@@ -60,14 +58,6 @@ class PoolSpec:
     workers: Callable[[AppConfig], int]
 
 
-def _pipeline_workers(cfg: AppConfig) -> int:
-    return max(1, min(cfg.ingest.max_concurrency, 8))
-
-
-def _sync_workers(_cfg: AppConfig) -> int:
-    return 4
-
-
 def _ocr_workers(cfg: AppConfig) -> int:
     # A torch engine must not fan out into N CUDA engines (VRAM); it is already
     # serialized by the GPU gate, so one worker suffices.
@@ -77,11 +67,8 @@ def _ocr_workers(cfg: AppConfig) -> int:
 
 
 POOL_SPECS: dict[TaskPool, PoolSpec] = {
-    # Heavy pipeline stages; the event loop never blocks on them.
-    TaskPool.PIPELINE: PoolSpec("mbforge-pipeline", _pipeline_workers),
-    # Blocking SQLite / service calls offloaded out of async code.
-    TaskPool.SYNC: PoolSpec("mbforge-sync", _sync_workers),
-    # Crop-label RapidOCR, kept off the MolParser-feed critical path.
+    # Crop-label RapidOCR, kept off the MolParser-feed critical path. Job
+    # execution uses asyncio.to_thread; no pipeline/sync pool exists.
     TaskPool.OCR: PoolSpec("mbforge-ocr", _ocr_workers),
 }
 

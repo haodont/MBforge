@@ -19,7 +19,6 @@ from mbforge.service.capabilities.registry import (
     doc_id_field,
     register,
 )
-from mbforge.service.use_cases.documents.document_refs import short_doc_id
 from mbforge.service.use_cases.documents.library import LibraryStore
 from mbforge.service.use_cases.documents.structure_roundtrip import (
     verify_structure_roundtrip as verify_roundtrip_use_case,
@@ -41,7 +40,6 @@ class VerifyRoundTripInput(BaseModel):
 
 class VerifyRoundTripOutput(BaseModel):
     doc_id: str
-    short_id: str
     evidence_id: str
     mol_id: str = ""
     page: int | None = None
@@ -88,7 +86,6 @@ async def verify_structure_roundtrip(
     return CapabilityResult(
         data=VerifyRoundTripOutput(
             **report,
-            short_id=short_doc_id(report["doc_id"]),
         )
     )
 

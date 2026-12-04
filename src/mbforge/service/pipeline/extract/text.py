@@ -1,11 +1,12 @@
-"""Extract-branch text and layout from the local layout producer.
+"""Extract-branch text and layout from the single local producer.
 
 Page text, layout spans and coordinate frames all come from the local
-Hiro-Layout producer (:mod:`mbforge.service.pipeline.layout.parse`): one
-144 DPI render per page is detected, merged, ordered and read with the local
-RapidOCR reader. There is no cloud OCR provider and no native PyMuPDF text
-source — page content is uniform so the evidence model downstream
-(``source_evidence``) has a single coordinate and ``block_type`` convention.
+Hiro-Layout producer (:mod:`mbforge.service.pipeline.layout.parse`), driven by
+the one render/detect/recognize pass in
+:mod:`mbforge.service.pipeline.detection.extraction.coordinator`. There is no
+cloud OCR provider and no native PyMuPDF text source — page content is uniform
+so the evidence model downstream (``source_evidence``) has a single coordinate
+and ``block_type`` convention.
 """
 
 from __future__ import annotations
@@ -16,41 +17,9 @@ from typing import Any
 
 from mbforge.foundation.logger import get_logger
 from mbforge.service.pipeline.cancellation import CancelCheck
+from mbforge.service.pipeline.layout.parse import LayoutUnavailableError
 
 logger = get_logger("mbforge.service.pipeline.extract.text")
-
-#: RegionType → the pipeline's ``block_type`` convention (0=text, 1=image/figure,
-#: 2=table). Only used to derive the legacy ``text_spans`` / ``figure_bboxes``
-#: views from layout regions; the typed region list keeps the exact label.
-_REGION_TYPE_BLOCK_TYPE: dict[str, int] = {
-    "text": 0,
-    "title": 0,
-    "formula": 0,
-    "header": 0,
-    "footer": 0,
-    "page_number": 0,
-    "table": 2,
-    "image": 1,
-    "chart": 1,
-    "reaction": 1,
-    "seal": 1,
-    "noise": 1,
-    "molecule": 1,
-}
-
-
-def _block_type_for(region_type: str) -> int:
-    """Map a layout RegionType onto the pipeline ``block_type`` convention."""
-    return _REGION_TYPE_BLOCK_TYPE.get(region_type, 0)
-
-
-@dataclass
-class TextSpan:
-    """One text, table, or image block from a PDF page with its bounding box."""
-
-    text: str
-    bbox: tuple[float, float, float, float]  # x0, y0, x1, y1 in PDF pts
-    block_type: int = 0  # 0=text, 1=image, 2=table
 
 
 @dataclass
@@ -58,9 +27,6 @@ class PageContent:
     page_num: int  # 1-based
     text: str
     ocr_dpi: int = 0
-    text_spans: list[TextSpan] = field(default_factory=list)
-    figure_bboxes: list[tuple[float, float, float, float]] = field(default_factory=list)
-    """Figure/image region bboxes from the layout producer (bottom-left points)."""
     regions: list[dict[str, Any]] = field(default_factory=list)
     """Typed layout regions as the detector emitted them.
 
@@ -83,37 +49,34 @@ class ExtractedDocument:
     ocr_stats: dict[str, Any] = field(default_factory=dict)
 
 
-def extract_layout_text(
+def extract_document(
     pdf_path: str,
     *,
     doc_id: str,
+    library_root: str,
     layout_config: dict | None = None,
     cancel_check: CancelCheck | None = None,
-) -> ExtractedDocument:
-    """Extract page layout and text with the local Hiro-Layout pipeline.
+    staging_dir: str | None = None,
+) -> tuple[ExtractedDocument, list[Any]]:
+    """Extract layout, text and molecules in one scan of the document.
 
-    This is the only Extract source: page text comes from the **layout-guided**
-    local recognition over the detector's own ``text`` regions, and every page
-    also carries the typed **region list** (detector ``kind`` labels), which the
-    evidence layer turns into ``SourceEvidence`` rows.
-
-    With ``cross_model`` the layout producer also runs MolDet on the same render,
-    so a figure region that is really one molecule is re-typed as one and a
-    figure holding several molecules stays a container.
-
-    ``text_spans`` / ``figure_bboxes`` are derived from the same regions so the
-    markdown stage keeps its layout anchors; the evidence layer treats the regions
-    as the authoritative layout for such a page and does not mint them twice.
+    One render and one MolDet pass per page feed both halves: the boxes mask the
+    drawings out of text/table recognition and cut the crops MolParser reads.
+    The molecule observations therefore carry the exact boxes the ``[MOL:n]``
+    tokens were numbered from.
 
     Raises:
         LayoutUnavailableError: when the detector is unavailable, or when no
             page yielded any text — a run must not silently degrade into an
             evidenceless document.
     """
+    from mbforge.foundation.config import load_global_config
+    from mbforge.service.pipeline.detection.extraction import (
+        extract_document_from_pdf,
+    )
     from mbforge.service.pipeline.layout.parse import (
         DEFAULT_CONF,
-        LayoutUnavailableError,
-        parse_pdf_layout,
+        DEFAULT_TABLE_OCR_DPI,
     )
     from mbforge.service.ports import get_runtime
 
@@ -125,34 +88,34 @@ def extract_layout_text(
         )
 
     config = layout_config or {}
-    layout_pages = parse_pdf_layout(
+    render_dpi = float(load_global_config().moldet.detection_dpi)
+    layout_pages, results = extract_document_from_pdf(
         pdf_path,
-        doc_id=doc_id,
-        conf=float(config.get("conf_threshold", DEFAULT_CONF)),
-        cross_model=bool(config.get("cross_model", True)),
+        library_root,
+        doc_id,
+        layout_options={
+            "doc_id": doc_id,
+            "zoom": render_dpi / 72.0,
+            "detector": detector,
+            "conf": float(config.get("conf_threshold", DEFAULT_CONF)),
+            "cross_model": bool(config.get("cross_model", True)),
+            "params": config.get("params"),
+            "pdf_path": str(pdf_path),
+            "table_ocr_dpi": float(config.get("table_ocr_dpi", DEFAULT_TABLE_OCR_DPI)),
+        },
         max_pages=config.get("max_pages_per_doc"),
         cancel_check=cancel_check,
-        detector=detector,
+        staging_dir=staging_dir,
     )
+    return _document_from_pages(layout_pages, detector.backend), results
 
+
+def _document_from_pages(layout_pages: list[Any], backend: str) -> ExtractedDocument:
+    """Assemble the readable document from the parsed pages."""
     pages: list[PageContent] = []
     region_counts: list[int] = []
     for layout_page in layout_pages:
         regions = [_artifact_region(region) for region in layout_page.regions]
-        text_spans = [
-            TextSpan(
-                text=str(region.get("text") or ""),
-                bbox=tuple(float(v) for v in region["bbox"]),
-                block_type=_block_type_for(str(region["type"])),
-            )
-            for region in regions
-            if _block_type_for(str(region["type"])) in (0, 2)
-        ]
-        figure_bboxes = [
-            tuple(float(v) for v in region["bbox"])
-            for region in regions
-            if _block_type_for(str(region["type"])) == 1
-        ]
         page_text = "\n".join(
             str(region.get("text") or "").strip()
             for region in regions
@@ -162,11 +125,9 @@ def extract_layout_text(
             PageContent(
                 page_num=layout_page.page_num,
                 text=page_text,
-                ocr_dpi=int(round(layout_page.dpi)),
-                text_spans=text_spans,
-                figure_bboxes=figure_bboxes,
+                ocr_dpi=round(layout_page.dpi),
                 regions=regions,
-                ocr_backend=f"layout:{detector.backend}",
+                ocr_backend=f"layout:{backend}",
             )
         )
         region_counts.append(len(regions))
@@ -190,7 +151,7 @@ def extract_layout_text(
             "pages_requested": len(pages),
             "pages_succeeded": sum(1 for page in pages if page.text.strip()),
             "pages_failed": sum(1 for page in pages if not page.text.strip()),
-            "backend_counts": {detector.backend: len(pages)},
+            "backend_counts": {backend: len(pages)},
             "regions": region_counts,
             "elapsed_ms": 0,
         },
@@ -211,6 +172,18 @@ def _artifact_region(region: dict[str, Any]) -> dict[str, Any]:
     }
     # A masked table carries the token → molecule mapping (PDF points); the
     # evidence layer folds the printed label back into the cell through it.
+    table_cells = region.get("table_cells")
+    if table_cells:
+        projected["table_cells"] = [
+            {
+                "row": int(cell.get("row", 0)),
+                "column": int(cell.get("column", 0)),
+                "text": str(cell.get("text") or ""),
+                "confidence": float(cell.get("confidence") or 0.0),
+                "source": str(cell.get("source") or ""),
+            }
+            for cell in table_cells
+        ]
     cells = region.get("molecule_cells")
     if cells:
         projected["molecule_cells"] = [
@@ -222,6 +195,66 @@ def _artifact_region(region: dict[str, Any]) -> dict[str, Any]:
             for cell in cells
         ]
     return projected
+
+
+_WIPO_TITLE_RE = re.compile(r"^\(54\)\s*(?:Title|发明名称|题目)?\s*[:：]?\s*(.+)$")
+_CJK_RE = re.compile(r"[一-鿿]")
+_BIBLIO_RE = re.compile(r"^\(\d{1,3}\)\s+")
+_ALL_CAPS_RE = re.compile(r"^[A-Z][A-Z\s&\-,/]{4,}$")
+_HEADER_PHRASES = {
+    "INTERNATIONAL APPLICATION PUBLISHED UNDER THE PATENT COOPERATION TREATY (PCT)",
+    "INTERNATIONAL APPLICATION PUBLISHED UNDER THE PATENT COOPERATION TREATY",
+}
+# Publication/application dates must never become the document title
+# (they are the first non-bibliographic line after ``(43)``/``(22)``).
+_DATE_LIKE_RE = re.compile(
+    r"^(?:\d{4}\s*年\s*\d{1,2}\s*月|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
+    r"\d{4}[./-]\d{1,2}[./-]\d{1,2}|[A-Z][a-z]+\s+\d{1,2},\s*\d{4})"
+)
+_IMAGE_LINK_RE = re.compile(r"^!\[.*\]\(.*\)\s*$")
+
+
+def _explicit_title(lines: list[str]) -> str | None:
+    for line in lines:
+        for prefix in ["Title:", "标题：", "题目："]:
+            if line.strip().startswith(prefix):
+                rest = line.strip()[len(prefix) :].strip()
+                if rest and 3 < len(rest) < 200:
+                    return rest
+    return None
+
+
+def _wipo_title(lines: list[str]) -> str | None:
+    titles = [
+        m.group(1).strip()
+        for line in lines
+        if (m := _WIPO_TITLE_RE.match(line.strip()))
+        and 3 < len(m.group(1).strip()) < 200
+    ]
+    if not titles:
+        return None
+    return next((t for t in titles if _CJK_RE.search(t)), titles[0])
+
+
+def _heuristic_title(lines: list[str]) -> str | None:
+    candidate_with_caps = None  # remember the first ALL-CAPS line as fallback
+    for line in lines:
+        s = line.strip()
+        if not s or not (3 < len(s) < 200) or s.isdigit():
+            continue
+        # OCR markdown may open with a logo/figure image reference.
+        if _IMAGE_LINK_RE.match(s) or _DATE_LIKE_RE.match(s) or _BIBLIO_RE.match(s):
+            continue
+        if s in _HEADER_PHRASES:
+            continue
+        if _ALL_CAPS_RE.match(s):
+            # Patent titles are often ALL-CAPS — remember as fallback but keep
+            # scanning for a more specific line.
+            if candidate_with_caps is None:
+                candidate_with_caps = s
+            continue
+        return s
+    return candidate_with_caps
 
 
 def _extract_title(text: str) -> str | None:
@@ -242,67 +275,10 @@ def _extract_title(text: str) -> str | None:
     """
     if not text:
         return None
-
-    # 1. explicit prefix wins
-    for line in text.split("\n")[:30]:
-        for prefix in ["Title:", "标题：", "题目："]:
-            if line.strip().startswith(prefix):
-                rest = line.strip()[len(prefix) :].strip()
-                if rest and 3 < len(rest) < 200:
-                    return rest
-
-    # 2. WIPO (54) title line — the authoritative title on bibliographic
-    # pages, which the generic ``(NN)`` skip below would otherwise discard.
-    # Scan deep: the (54) block sits after applicants/inventors (~line 50).
-    _wipo_title = re.compile(r"^\(54\)\s*(?:Title|发明名称|题目)?\s*[:：]?\s*(.+)$")
-    _cjk = re.compile(r"[一-鿿]")
-    wipo_titles = [
-        m.group(1).strip()
-        for line in text.split("\n")[:100]
-        if (m := _wipo_title.match(line.strip())) and 3 < len(m.group(1).strip()) < 200
-    ]
-    if wipo_titles:
-        return next((t for t in wipo_titles if _cjk.search(t)), wipo_titles[0])
-
-    # 3. heuristic: skip bibliographic lines
-    _biblio = re.compile(r"^\(\d{1,3}\)\s+")
-    _all_caps = re.compile(r"^[A-Z][A-Z\s&\-,/]{4,}$")
-    # Skip known patent header phrases
-    _header_phrases = {
-        "INTERNATIONAL APPLICATION PUBLISHED UNDER THE PATENT COOPERATION TREATY (PCT)",
-        "INTERNATIONAL APPLICATION PUBLISHED UNDER THE PATENT COOPERATION TREATY",
-    }
-    # Publication/application dates must never become the document title
-    # (they are the first non-bibliographic line after ``(43)``/``(22)``).
-    _date_like = re.compile(
-        r"^(?:\d{4}\s*年\s*\d{1,2}\s*月|\d{1,2}[./-]\d{1,2}[./-]\d{2,4}|"
-        r"\d{4}[./-]\d{1,2}[./-]\d{1,2}|[A-Z][a-z]+\s+\d{1,2},\s*\d{4})"
+    lines = text.split("\n")
+    # The (54) block sits after applicants/inventors (~line 50), so scan deep.
+    return (
+        _explicit_title(lines[:30])
+        or _wipo_title(lines[:100])
+        or _heuristic_title(lines[:30])
     )
-    candidate_with_caps = None  # remember the first ALL-CAPS line as fallback
-    _image_link = re.compile(r"^!\[.*\]\(.*\)\s*$")
-    for line in text.split("\n")[:30]:
-        s = line.strip()
-        if not s:
-            continue
-        if not (3 < len(s) < 200):
-            continue
-        if s.isdigit():
-            continue
-        if _image_link.match(s):
-            # OCR markdown may open with a logo/figure image reference.
-            continue
-        if _date_like.match(s):
-            continue
-        if _biblio.match(s):
-            continue
-        if s in _header_phrases:
-            continue
-        if _all_caps.match(s):
-            # Patent titles are often ALL-CAPS — remember as fallback but keep
-            # scanning for a more specific line.
-            if candidate_with_caps is None:
-                candidate_with_caps = s
-            continue
-        # Looks like a real title — return it
-        return s
-    return candidate_with_caps

@@ -11,7 +11,7 @@ Two channels are supported per the catalog:
   not raise when individual files fail), so every SDK attempt is verified and
   falls back to the direct-HTTP path on any shortfall.
 - **HuggingFace** (``info.hf_repo``) — the fallback, and the only channel for
-  repos that do not exist on ModelScope (Hiro-Layout, SLANet-1M).
+  repos that do not exist on ModelScope (Hiro-Layout).
 
 Both channels write plain files (no symlinks) to
 ``<cache>/<info.local_name>/`` so a download is directly loadable by the
@@ -84,7 +84,7 @@ def _get(
     """
     try:
         return requests.get(url, params=params, stream=stream, timeout=timeout)
-    except Exception as exc:  # noqa: BLE001 — distinguish TLS trust from transport
+    except Exception as exc:
         if not _is_ssl_error(exc):
             raise
         logger.warning(

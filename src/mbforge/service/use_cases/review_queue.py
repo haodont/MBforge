@@ -21,6 +21,7 @@ from mbforge.domain.review import (
 from mbforge.ports.repositories import LibraryRepositories, ReviewRepository
 from mbforge.service.dto.review import (
     ReviewDecisionResponse,
+    ReviewNecessity,
     ReviewQueueItem,
     ReviewQueueResponse,
 )
@@ -65,13 +66,13 @@ def decide(
         # mol_id is deliberately kept: the corrected molecule keeps its activity,
         # evidence chain and review history.
         _apply_smiles_correction(review, mol_id, payload, choice)
-    if kind == "ambiguous_coref" and new_status == "confirmed":
+    if kind == "ambiguous_label" and new_status == "confirmed":
         # Adopt the reviewer-chosen compound identifier as the molecule name
         # (falls back to the OCR suggestion, then the first label).
         labels = payload.get("ocr_labels") if isinstance(payload, dict) else None
         chosen = (
             choice
-            or (payload.get("coref_primary") if isinstance(payload, dict) else None)
+            or (payload.get("label_primary") if isinstance(payload, dict) else None)
             or (labels[0] if isinstance(labels, list) and labels else None)
         )
         if mol_id and chosen:
@@ -112,6 +113,69 @@ def _apply_smiles_correction(
     review.set_molecule_smiles(mol_id, new_smiles)
 
 
+def review_necessity(item: dict[str, Any]) -> ReviewNecessity:
+    """Explain what a decision on *item* changes in the SAR result.
+
+    The queue is an exception surface, not a confidence report: a reviewer must
+    be able to see immediately whether the item blocks a structure-activity row,
+    can correct one, or only records a non-SAR observation.
+    """
+    kind = str(item.get("kind") or "")
+    if kind == DESIGNATION_UNBOUND_KIND:
+        return ReviewNecessity(
+            level="blocking",
+            reason="reading_without_structure",
+            sar_effect="missing_structure_activity_pair",
+        )
+    if kind == "ambiguous_label":
+        return ReviewNecessity(
+            level="blocking",
+            reason="ambiguous_compound_identifier",
+            sar_effect="missing_or_wrong_pair",
+        )
+    if kind == "smiles_correction":
+        return ReviewNecessity(
+            level="quality",
+            reason="printed_mass_conflict",
+            sar_effect="possible_wrong_pair",
+        )
+    if kind == "low_conf_molecule":
+        return ReviewNecessity(
+            level="quality",
+            reason="low_confidence_structure",
+            sar_effect="possible_wrong_pair",
+        )
+    if kind == "unparsable_smiles":
+        return ReviewNecessity(
+            level="quality",
+            reason="unparsable_structure",
+            sar_effect="missing_structure",
+        )
+    if kind == "table_cell_ocr":
+        return ReviewNecessity(
+            level="record_only",
+            reason="low_confidence_table_cell",
+            sar_effect="no_direct_change",
+        )
+    if kind == "ai_review":
+        return ReviewNecessity(
+            level="record_only",
+            reason="ai_proposal",
+            sar_effect="no_direct_change",
+        )
+    if kind == "review_required":
+        return ReviewNecessity(
+            level="record_only",
+            reason="structure_withheld",
+            sar_effect="no_direct_change",
+        )
+    return ReviewNecessity(
+        level="record_only",
+        reason="informational",
+        sar_effect="no_direct_change",
+    )
+
+
 def queue_page(
     library_root: str | None,
     kind: str | None,
@@ -129,7 +193,9 @@ def queue_page(
         page_size=page_size,
     )
     return ReviewQueueResponse(
-        items=[ReviewQueueItem(**item) for item in items],
+        items=[
+            ReviewQueueItem(**item, necessity=review_necessity(item)) for item in items
+        ],
         total=total,
         page=page,
         page_size=page_size,
@@ -144,7 +210,8 @@ def stats_summary(
 
 
 def item_detail(library_root: str | None, kind: str, item_id: str) -> dict[str, Any]:
-    return _get_repositories(library_root).review.get_item(kind, item_id)
+    item = _get_repositories(library_root).review.get_item(kind, item_id)
+    return {**item, "necessity": review_necessity(item).model_dump()}
 
 
 def decide_items(
@@ -273,18 +340,6 @@ def _bind_unbound_reading(
         method="human",
     )
     return True
-
-
-def clear_all_review_queue(library_root: str | None) -> dict[str, int]:
-    """Empty the entire review center.
-
-    Deletes every ``review_items`` row regardless of status, plus the
-    ``markush_decisions`` audit rows keyed on those items so no orphaned audit
-    trail survives. Confirmed artifacts are intentionally kept: ``molecules``
-    and the evidence rows are ingested knowledge, not queue entries.
-    """
-    repositories = _get_repositories(library_root)
-    return repositories.review.clear_all()
 
 
 def entity_history(

@@ -1,7 +1,7 @@
 """Which printed designations a recognized structure candidate carries.
 
 A structure reaches the pipeline through several label channels: the crop label
-OCR read beside the drawing, a normalized coreference label, the formula header,
+OCR read beside the drawing, a normalized printed label, the formula header,
 and ``name``. The association pass, the entry/characterization rules and the
 analysis use case all have to read the same set, or one designation means two
 different structures in two places.
@@ -20,7 +20,7 @@ def _printed_values(candidate: Any) -> list[str]:
     for key in (
         "ocr_labels_primary",
         "ocr_labels",
-        "raw_coref_label",
+        "raw_label",
         "normalized_label",
         "label",
         "formula_label",
@@ -64,12 +64,12 @@ def candidate_label_keys(candidate: Any) -> set[str]:
     """
     from mbforge.service.pipeline.detection.label_normalization import (
         LabelKind,
-        normalize_coref_label,
+        normalize_label,
     )
 
     keys: set[str] = set()
     for value in _printed_values(candidate):
-        normalized = normalize_coref_label(value)
+        normalized = normalize_label(value)
         if normalized is not None and normalized.kind is LabelKind.COMPOUND:
             keys.add(normalized.normalized)
             keys |= _series_spelling_variants(normalized.normalized)
@@ -129,7 +129,7 @@ def candidate_designation_counts(candidate: Any) -> dict[str, int]:
     """
     from mbforge.service.pipeline.detection.label_normalization import (
         LabelKind,
-        normalize_coref_label,
+        normalize_label,
     )
 
     properties = getattr(candidate, "properties", {})
@@ -142,7 +142,7 @@ def candidate_designation_counts(candidate: Any) -> dict[str, int]:
         name = claim.get("name") if isinstance(claim, dict) else None
         if not isinstance(name, str) or not name.strip():
             continue
-        normalized = normalize_coref_label(name)
+        normalized = normalize_label(name)
         if normalized is None or normalized.kind is not LabelKind.COMPOUND:
             continue
         counts[normalized.normalized] = counts.get(normalized.normalized, 0) + 1
@@ -183,15 +183,13 @@ def candidate_owns_designation(candidate: Any, label_key: str) -> bool:
         if own <= 0:
             return False
         # The variant that supplied the count is this designation, not a rival.
-        return all(
-            own > count for key, count in counts.items() if key not in variants
-        )
+        return all(own > count for key, count in counts.items() if key not in variants)
     return all(own > count for key, count in counts.items() if key != label_key)
 
 
 __all__ = [
-    "candidate_designation_keys",
     "candidate_designation_counts",
+    "candidate_designation_keys",
     "candidate_example_keys",
     "candidate_label_keys",
     "candidate_owns_designation",

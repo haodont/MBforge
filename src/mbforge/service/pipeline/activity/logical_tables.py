@@ -251,13 +251,13 @@ def classify_logical_table(
 
 
 __all__ = [
+    "CLASS_PRIORITY",
     "DEFAULT_BOTTOM_MARGIN",
     "DEFAULT_COLUMN_TOLERANCE",
     "DEFAULT_TOP_MARGIN",
     "DEFAULT_X_TOLERANCE",
-    "CLASS_PRIORITY",
-    "FragmentClass",
     "HEADER_CLASSES",
+    "FragmentClass",
     "LogicalTable",
     "TableFragment",
     "classify_logical_table",

@@ -61,5 +61,5 @@ def load_extraction_config() -> ExtractionConfig:
                 int(moldet.molparser_batch_size)
             ),
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 - config read falls back to defaults
         return ExtractionConfig()

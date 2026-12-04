@@ -7,8 +7,10 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from mbforge.domain.activity import (
+    UNIT_PATTERN,
     ActivityMeasurement,
     MeasurementValue,
+    is_known_unit,
     measurement_id,
 )
 from mbforge.domain.evidence import SourceEvidence
@@ -20,7 +22,7 @@ from mbforge.service.pipeline.activity.normalization import (
     normalize_activity_metric,
     normalize_reference_label,
 )
-from mbforge.service.pipeline.activity.table_scan import scan_table_evidence
+from mbforge.service.pipeline.activity.table_scan import TableScan, scan_table_evidence
 from mbforge.service.pipeline.detection.bbox_filter import bbox_area
 
 logger = get_logger("mbforge.service.pipeline.activity.extraction")
@@ -203,23 +205,21 @@ _PROSE_VALUE_RE = re.compile(
     rf"(?P<operator><=|>=|<|>|=|~|≤|≥|≈)?\s*"
     rf"(?P<number>{_NUMBER})"
     rf"(?P<range>\s*(?:[-–—]|to)\s*{_NUMBER})?\s*"
-    rf"(?P<unit>nM|μM|uM|mM|pM|M|%|fold|x|nanomolar|micromolar|"
-    rf"millimolar|picomolar|molar)?(?=$|[^A-Za-z])",
+    rf"(?P<unit>{UNIT_PATTERN})?(?=$|[^A-Za-z])",
     re.IGNORECASE,
 )
 _REFERENCE_RE = re.compile(
     r"(?:化合物\s*[A-Za-z]?\d+[A-Za-z]?|"
-    r"(?:compound|cmpd|cpd|example)\s*#?\s*[A-Za-z]?\d+[A-Za-z]?)",
+    r"(?:compound|cmpd|cpd|example)\s*#?\s*[A-Za-z]?\d+[A-Za-z]?|"
+    r"(?:实施例|实例|実施例|實施例|實例)\s*[A-Za-z]?\d+[A-Za-z]?)",
     re.IGNORECASE,
 )
-_KNOWN_UNITS = {"nm", "um", "mm", "pm", "m", "%", "fold", "x"}
-
 # Activity sections define their qualitative scale before the data
 # (``A: IC50 < 500 nM, B: 500 nM ≤ IC50 < 1 uM``, ``注：“+”：IC50>1μM``,
 # ``20nM<IC50<100nM``). Reading a bin bound as a measurement invents a value
 # that no compound reported, so those occurrences are not measurements.
 _SCALE_TAIL_RE = re.compile(
-    rf"(?:{_NUMBER}\s*(?:nM|μM|uM|mM|pM|M|%|x)?\s*[<>≤≥＜＞]"
+    rf"(?:{_NUMBER}\s*(?:{UNIT_PATTERN})?\s*[<>≤≥＜＞]"
     rf"|[“\"'(\[]\s*\+{{1,4}}\s*[”\"')\]]\s*[:：]?"
     rf"|[<>≤≥＜＞])\s*$"
 )
@@ -272,6 +272,17 @@ _SYNTHESIS_LINE_RE = re.compile(
     r"m\s*m\s*[οo0]?\s*1|m\s*g\s*[、,)]|\d\s*[gm]\s*[、)]",
     re.IGNORECASE,
 )
+# A sentence that states a range over a population (``實例1-192…介於約4.6與9之間``,
+# ``ranged from 4.6 to 9``) measures no single compound: the first number
+# belongs to whoever the range starts at.
+_SUMMARY_RANGE_RE = re.compile(
+    r"介於|介于|範圍|范围|之間|之间|"
+    r"ranged\s+(?:from|between)|range\s+of|"
+    r"\bfrom\s+\d+\.?\d*\s+to\s+\d",
+    re.IGNORECASE,
+)
+
+
 # A sentence that only points at a table holds no reading of its own.
 _TABLE_POINTER_RE = re.compile(
     r"shown in Table|listed in Table|示于表|见表|参见表|表\s*\d+\s*所示", re.IGNORECASE
@@ -323,6 +334,8 @@ def _is_non_reading_prose(line: str) -> bool:
         return True
     if _TABLE_POINTER_RE.search(line):
         return True
+    if _SUMMARY_RANGE_RE.search(line):
+        return True
     return bool(_PROTOCOL_LINE_RE.search(line) and not _REFERENCE_RE.search(line))
 
 
@@ -360,6 +373,11 @@ def _build_activity_record(
         item.get("label_space") == "example"
         and reference.key
         and reference.reference_type == "compound"
+        # Only a bare number is ambiguous: ``实施例编号 | 2`` is Example 2, never
+        # the compound ``2``. A code shape (``S01``, ``GE0117``) already names
+        # its own thing, and rewriting it as ``Example S01`` leaves the example
+        # space (which takes digits) with no key at all.
+        and reference.key.isdigit()
     ):
         # The column header declares the space, so a bare ``2`` under
         # ``实施例编号`` is Example 2 (``@example:2``), never the compound ``2``.
@@ -495,10 +513,6 @@ def _measurement_from_record(
     )
 
 
-def _known_unit(unit: str) -> bool:
-    return unit.casefold().replace("μ", "u").replace(" ", "") in _KNOWN_UNITS
-
-
 def _text_run(
     evidence: Sequence[SourceEvidence],
 ) -> tuple[str, list[tuple[int, int, SourceEvidence]]]:
@@ -582,7 +596,7 @@ def _parse_text_run(
             value_match.group("range")
             or (not unit and re.match(r"\s*(?:[A-Za-zμ%]|/)", following))
             or (not unit and not metric.startswith("p"))
-            or (unit and not _known_unit(unit))
+            or (unit and not is_known_unit(unit))
         ):
             issue_end = metric_match.end() + value_match.end()
             issues.append(
@@ -657,6 +671,11 @@ def _parse_text_run(
         measurement = ActivityMeasurement(
             measurement_id=resolved_measurement_id,
             doc_id=doc_id,
+            # A prose reading is printed inside one evidence block: that
+            # block's page is the reading's page. Without it the reading
+            # exists but cannot be cited (TW202623812A stored none of its
+            # 16 pIC50 prose readings for exactly this reason).
+            page_num=source.page,
             metric=normalized.metric,
             value=MeasurementValue(
                 raw_text=raw_value,
@@ -686,6 +705,84 @@ def _parse_text_run(
             )
 
 
+def _superseded_table_ids(evidence: Sequence[SourceEvidence]) -> set[str]:
+    # A wide table that crosses a layout boundary can be stored as two evidence
+    # rows whose text overlaps: the second begins with the first's content. Read
+    # both and every cell in the overlap becomes a second, duplicate reading of
+    # the same number. Only the longest row of such a run is read.
+    table_texts = [
+        (item.evidence_id, item.raw_text.strip())
+        for item in evidence
+        if category_of(item.kind) == TABLE and item.raw_text.strip()
+    ]
+    return {
+        short_id
+        for short_id, short_text in table_texts
+        for long_id, long_text in table_texts
+        if short_id != long_id and long_text.startswith(short_text)
+    }
+
+
+def _collect_qualitative_legend(evidence: Sequence[SourceEvidence]) -> dict[str, str]:
+    # Qualitative bins are declared once per document (``注：“+++”20nM<IC50<100nM``)
+    # and used by tables elsewhere in the document, so the legend is collected
+    # from every prose block before any table is read.
+    legend: dict[str, str] = {}
+    for item in evidence:
+        if category_of(item.kind) == TEXT and item.raw_text.strip():
+            legend.update(extract_qualitative_legend(item.raw_text))
+    return legend
+
+
+def _scan_issues(scan: TableScan, evidence_id: str) -> list[dict[str, Any]]:
+    issues: list[dict[str, Any]] = []
+    if scan.refusal_code is not None:
+        issues.append(
+            _issue(
+                scan.refusal_code,
+                scan.refusal_message,
+                list(scan.refusal_ids),
+                severity=scan.refusal_severity,
+            )
+        )
+    if scan.gap_counts and any(scan.gap_counts.values()):
+        # The rows that were read are published; the cells that named no
+        # compound, or held two readings merged into one cell, are reported
+        # so a partial table never reads as a complete one.
+        issues.append(
+            _issue(
+                "activity_cells_unattributed",
+                (f"activity table cells that became no reading: {scan.gap_counts}"),
+                [evidence_id],
+                severity="info",
+            )
+        )
+    return issues
+
+
+def _record_readings(
+    doc_id: str,
+    records: Sequence[ActivityRecord],
+    evidence_id: str,
+    ids_seen: dict[str, int],
+) -> tuple[list[ActivityMeasurement], list[dict[str, Any]]]:
+    measurements: list[ActivityMeasurement] = []
+    issues: list[dict[str, Any]] = []
+    for record in records:
+        measurement = _measurement_from_record(doc_id, record, evidence_id, ids_seen)
+        measurements.append(measurement)
+        if record.row_label and record.reference_key is None:
+            issues.append(
+                _issue(
+                    "compound_reference_unresolved",
+                    "compound reference is not unambiguous",
+                    [evidence_id],
+                    fact_id=measurement.measurement_id,
+                )
+            )
+    return measurements, issues
+
+
 def extract_activity_measurements_from_evidence(
     evidence: Sequence[SourceEvidence], doc_id: str
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -706,30 +803,8 @@ def extract_activity_measurements_from_evidence(
     #: row and its Markdown. A fragment on the next page reuses that header: the
     #: print continues, only the header does not.
     last_activity_table: tuple[int | None, str, str] | None = None
-
-    # A wide table that crosses a layout boundary can be stored as two evidence
-    # rows whose text overlaps: the second begins with the first's content. Read
-    # both and every cell in the overlap becomes a second, duplicate reading of
-    # the same number. Only the longest row of such a run is read.
-    table_texts = [
-        (item.evidence_id, item.raw_text.strip())
-        for item in evidence
-        if category_of(item.kind) == TABLE and item.raw_text.strip()
-    ]
-    superseded: set[str] = {
-        short_id
-        for short_id, short_text in table_texts
-        for long_id, long_text in table_texts
-        if short_id != long_id and long_text.startswith(short_text)
-    }
-
-    # Qualitative bins are declared once per document (``注：“+++”20nM<IC50<100nM``)
-    # and used by tables elsewhere in the document, so the legend is collected
-    # from every prose block before any table is read.
-    legend: dict[str, str] = {}
-    for item in evidence:
-        if category_of(item.kind) == TEXT and item.raw_text.strip():
-            legend.update(extract_qualitative_legend(item.raw_text))
+    superseded = _superseded_table_ids(evidence)
+    legend = _collect_qualitative_legend(evidence)
 
     def flush_text() -> None:
         if text_blocks:
@@ -743,11 +818,7 @@ def extract_activity_measurements_from_evidence(
                 text_blocks.append(item)
             continue
         flush_text()
-        if category != TABLE:
-            continue
-        if item.evidence_id in superseded:
-            # This row's text is a prefix of a longer table row; reading it too
-            # would duplicate every cell it shares with that one.
+        if category != TABLE or item.evidence_id in superseded:
             continue
         table_index += 1
         scan = scan_table_evidence(
@@ -758,44 +829,14 @@ def extract_activity_measurements_from_evidence(
         )
         if scan.last_activity is not None:
             last_activity_table = scan.last_activity
-        records = scan.records
-        if scan.refusal_code is not None:
-            issues.append(
-                _issue(
-                    scan.refusal_code,
-                    scan.refusal_message,
-                    list(scan.refusal_ids),
-                    severity=scan.refusal_severity,
-                )
-            )
-        if scan.gap_counts and any(scan.gap_counts.values()):
-            # The rows that were read are published; the cells that named no
-            # compound, or held two readings merged into one cell, are reported
-            # so a partial table never reads as a complete one.
-            issues.append(
-                _issue(
-                    "activity_cells_unattributed",
-                    (f"activity table cells that became no reading: {scan.gap_counts}"),
-                    [item.evidence_id],
-                    severity="info",
-                )
-            )
-        if not records:
+        issues.extend(_scan_issues(scan, item.evidence_id))
+        if not scan.records:
             continue
-        for record in records:
-            measurement = _measurement_from_record(
-                doc_id, record, item.evidence_id, ids_seen
-            )
-            measurements.append(measurement)
-            if record.row_label and record.reference_key is None:
-                issues.append(
-                    _issue(
-                        "compound_reference_unresolved",
-                        "compound reference is not unambiguous",
-                        [item.evidence_id],
-                        fact_id=measurement.measurement_id,
-                    )
-                )
+        readings, record_issues = _record_readings(
+            doc_id, scan.records, item.evidence_id, ids_seen
+        )
+        measurements.extend(readings)
+        issues.extend(record_issues)
     flush_text()
     measurements = _drop_duplicate_fragment_readings(measurements, evidence, issues)
     logger.info(

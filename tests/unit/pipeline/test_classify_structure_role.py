@@ -13,10 +13,15 @@ from mbforge.service.pipeline.detection.structure_role import (
     classify_structure_role,
 )
 
+#: A closed, drug-sized structure. The size gate routes sub-10-heavy-atom
+#: closed structures away from ``complete``, so a 3-atom toy (``CCO``) no longer
+#: exercises the context/label paths these cases are about.
+_CONCRETE = "Cc1cc(=O)n2cc[nH]c2n1"
+
 # (smiles, expected role, case) — dummy-atom shape decides the role.
 _DUMMY_ROLE_CASES: list[tuple[str, str, str]] = [
-    ("CCO", "complete", "acyclic molecule without dummies"),
-    ("c1ccccc1OC", "complete", "aromatic molecule without dummies"),
+    (_CONCRETE, "complete", "closed molecule without dummies"),
+    ("COc1ccc(CC)cc1", "complete", "aromatic molecule without dummies"),
     ("*c1cscn1", "fragment", "small single attachment"),
     ("*" + "C" * 23, "fragment", "extended single attachment"),
     ("*c1ccc(*)cc1" + "C" * 13, "scaffold", "large multi-attachment ring"),
@@ -69,6 +74,32 @@ def test_dummy_atom_shape_decides_the_structure_role() -> None:
         assert molecule.properties["structure_role"] == expected, case
 
 
+def test_a_closed_structure_too_small_to_be_a_compound_is_not_complete() -> None:
+    """Reagents, solvents and wavy-bond rings closed by the decoder are not
+    compounds.
+
+    Measured over 17 documents: 127 of 3504 stored rows had <=9 heavy atoms and
+    every one was a reagent or intermediate (``COC``, ``C1CCCC1``,
+    ``CS(=O)(=O)Cl``). A printed designation does not rescue them — reaction
+    schemes number their reagents too — so the size gate runs before the naming
+    check.
+    """
+    reagent = _molecule("C1CCCCC1", name="3")
+
+    assert classify_structure_role(reagent) == "fragment"
+    assert reagent.properties["structure_role_reasons"] == ["small_closed_reagent"]
+
+    # The band above the reagent floor is preserved for review, not dropped: a
+    # glycine derivative is a genuine compound at this size.
+    suspect = _molecule("Nc1cccc(Cl)n1")
+
+    assert classify_structure_role(suspect) == "review_required"
+    assert suspect.properties["structure_role_reasons"] == ["small_closed_structure"]
+
+    # One heavy atom over the band is a normal compound again.
+    assert classify_structure_role(_molecule("COc1ccc(CC)cc1")) == "complete"
+
+
 def test_invalid_or_empty_smiles_require_review() -> None:
     """Malformed recognition output never falls through to the complete library."""
     for smiles in ("@@@", ""):
@@ -83,19 +114,19 @@ def test_invalid_or_empty_smiles_require_review() -> None:
 def test_markush_context_or_metadata_requires_review() -> None:
     """A closed SMILES with generic context or markush metadata is not concrete."""
     for context, case in _MARKUSH_CONTEXT_CASES:
-        molecule = _molecule("CCO")
+        molecule = _molecule(_CONCRETE)
         molecule.properties["context_texts"] = [context]
 
         assert classify_structure_role(molecule) == "review_required", case
         assert molecule.properties["structure_role_reasons"], case
 
     # Control: concrete context keeps the candidate complete.
-    concrete = _molecule("CCO")
+    concrete = _molecule(_CONCRETE)
     concrete.properties["context_texts"] = ["Example 12 was tested by LC-MS."]
     assert classify_structure_role(concrete) == "complete"
 
     # Markush metadata must not be silently classified as a complete molecule.
-    flagged = _molecule("CCO", properties={"markush": True, "groups": "R1=alkyl"})
+    flagged = _molecule(_CONCRETE, properties={"markush": True, "groups": "R1=alkyl"})
     assert classify_structure_role(flagged) == "review_required"
     assert flagged.properties["structure_role_reasons"] == ["markush_without_dummy"]
 
@@ -105,7 +136,7 @@ def test_contextual_intermediate_labels_require_review() -> None:
     never become intermediates on their own."""
     for label in ["1a", "21-e", "4A-1"]:
         molecule = _molecule(
-            "CCO",
+            _CONCRETE,
             name=label,
             properties={"context_texts": [f"Intermediate {label}"]},
         )
@@ -117,7 +148,7 @@ def test_contextual_intermediate_labels_require_review() -> None:
         ), label
 
     for context in ["Intermediate 1a", "中间体 1a", "synthesis step 1a"]:
-        molecule = _molecule("CCO", name="1a")
+        molecule = _molecule(_CONCRETE, name="1a")
         molecule.properties["context_texts"] = [context]
 
         assert classify_structure_role(molecule) == "review_required", context
@@ -127,18 +158,20 @@ def test_contextual_intermediate_labels_require_review() -> None:
         ), context
 
     # A bare step-like label falls through to the final-label path.
-    assert classify_structure_role(_molecule("CCO", name="1a")) == "complete"
+    assert classify_structure_role(_molecule(_CONCRETE, name="1a")) == "complete"
 
     for label in ["3A", "3B", "4A", "4B", "28"]:
-        assert classify_structure_role(_molecule("CCO", name=label)) == "complete", (
-            label
-        )
+        assert (
+            classify_structure_role(_molecule(_CONCRETE, name=label)) == "complete"
+        ), label
 
 
 def test_ambiguous_closed_structures_require_review() -> None:
     """Mixture and tentative-stereochemistry wording is preserved for review."""
     for context, reason in _AMBIGUITY_CASES:
-        molecule = _molecule("CCO", name="3", properties={"context_texts": [context]})
+        molecule = _molecule(
+            _CONCRETE, name="3", properties={"context_texts": [context]}
+        )
 
         assert classify_structure_role(molecule) == "review_required", context
         assert reason in molecule.properties["structure_role_reasons"], context
@@ -154,9 +187,9 @@ def test_rejected_candidate_keeps_status_and_gets_no_role() -> None:
 
 
 def test_normalized_intermediate_label_is_used_when_name_is_missing() -> None:
-    """Coreference-preserved labels feed the intermediate-context guard."""
+    """Normalized labels feed the intermediate-context guard."""
     molecule = _molecule(
-        "CCO",
+        _CONCRETE,
         properties={
             "normalized_label": "10-a",
             "context_texts": ["Intermediate 10-a"],

@@ -1,46 +1,15 @@
-import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { useTranslation } from 'react-i18next'
-import { FolderIcon, MoleculeLogo } from './icons'
+import { MoleculeLogo } from './icons'
 import { StaggerContainer, StaggerItem } from './animations/StaggerContainer'
-import { showToast } from '@/hooks/useToast'
 import { fadeIn, logoEntrance } from '@/hooks/useAnimations'
-import Button from '@/components/ui/Button'
-import Input from '@/components/ui/Input'
 import PageTitle from '@/components/ui/PageTitle'
 import BodyText from '@/components/ui/BodyText'
-import { useConfigureLibrary } from '@/api/query/hooks'
-import { useAppContext } from '@/context/AppContext'
-import { getUserFacingError } from '@/utils/errors'
 
+/** Shown when the backend reports no library root. Configuring one is a
+ *  config-file operation, so this screen states that instead of offering a form. */
 export default function Welcome() {
   const { t } = useTranslation()
-  const { setLibraryRoot } = useAppContext()
-  const configureLibrary = useConfigureLibrary()
-  const [dir, setDir] = useState('')
-  const [loading, setLoading] = useState(false)
-
-  const handleConfigure = async () => {
-    if (!dir.trim()) return
-    setLoading(true)
-    try {
-      const resp = await configureLibrary.mutateAsync(dir.trim())
-      if (resp.success && resp.root) {
-        setLibraryRoot(resp.root)
-      } else {
-        showToast(resp.error || t('welcome.configureFailed'), 'error')
-      }
-    } catch (e) {
-      showToast(
-        t('welcome.configureError', {
-          error: getUserFacingError(e),
-        }),
-        'error'
-      )
-    } finally {
-      setLoading(false)
-    }
-  }
 
   return (
     <motion.div
@@ -76,28 +45,6 @@ export default function Welcome() {
             <BodyText className="welcome-description">
               {t('library.configureDescription')}
             </BodyText>
-          </StaggerItem>
-
-          <StaggerItem>
-            <div className="welcome-config-form">
-              <div className="welcome-dir-input-wrapper">
-                <Input
-                  className="welcome-dir-input"
-                  placeholder={t('library.libraryRoot')}
-                  value={dir}
-                  onChange={(e) => setDir(e.target.value)}
-                />
-              </div>
-              <Button
-                variant="primary"
-                size="lg"
-                onClick={handleConfigure}
-                disabled={!dir.trim() || loading}
-                icon={<FolderIcon size={16} />}
-              >
-                {t('library.createLibrary')}
-              </Button>
-            </div>
           </StaggerItem>
         </StaggerContainer>
       </div>

@@ -10,6 +10,7 @@ date when it is missing or behind.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -196,8 +197,6 @@ def _designation_scope(artifact: PatentFactsArtifact) -> dict[str, set[int]]:
     document is dozens of pages from the example that prepares its compound,
     and the section that *mentions* the designation is the one that draws it.
     """
-    import re
-
     scope: dict[str, set[int]] = {}
     for section in artifact.sections:
         if hasattr(section, "model_dump"):
@@ -215,7 +214,29 @@ def _designation_scope(artifact: PatentFactsArtifact) -> dict[str, set[int]]:
                 r"化合物\s*([0-9]{1,4}[A-Za-z]?(?:-[A-Za-z])?)", source
             ):
                 scope.setdefault(match.group(1), set()).update(range(start, end + 1))
+        # An English filing heads its examples ``Example S01: …`` and the
+        # activity table cites ``S01``, so the designation never meets a
+        # ``化合物`` marker. The heading token is the document saying which
+        # section prepares the cited compound, in either language.
+        from mbforge.service.pipeline.patent.sections import match_section_heading
+
+        heading = match_section_heading(title)
+        token = (heading.group("num") or "").strip() if heading is not None else ""
+        if token:
+            scope.setdefault(token, set()).update(range(start, end + 1))
     return scope
+
+
+def _base_compound_key(designation: str) -> str:
+    """The example number behind a suffixed compound (``8-P2`` → ``8``).
+
+    A table designation such as ``8-P2`` names a stereoisomer family; when no
+    section declares the exact suffix, the example number still says which
+    preparation section draws the compound. Page proximity alone would offer
+    unrelated structures from neighbouring pages.
+    """
+    match = re.match(r"^(\d{1,4})(?=\s*[-_])", designation.strip())
+    return match.group(1) if match else ""
 
 
 def _queue_withheld_structures(
@@ -253,6 +274,13 @@ def _queue_withheld_structures(
             role = classify_structure_role(candidate)
         if role != "review_required":
             continue
+        reasons = list(properties.get("structure_role_reasons") or [])
+        # A small closed structure is a reagent/intermediate, not an SAR
+        # candidate: it has no entry or reading, and if it were a candidate for
+        # an unbound reading that reading's own item already carries it. Keep
+        # it out of the human queue so the queue stays a set of SAR decisions.
+        if "small_closed_structure" in reasons:
+            continue
         seen.add(smiles)
         detections = list(getattr(candidate, "detections", []) or [])
         page = (
@@ -267,19 +295,20 @@ def _queue_withheld_structures(
             page=page,
             smiles=smiles,
             name=str(getattr(candidate, "name", "") or "") or None,
-            reasons=list(properties.get("structure_role_reasons") or []),
+            confidence=properties.get("rec_conf"),
+            reasons=reasons,
             payload={
                 "doc_id": doc_id,
                 "mol_id": smiles,
                 "structure_role": role,
-                "reasons": list(properties.get("structure_role_reasons") or []),
+                "reasons": reasons,
             },
         )
         queued += 1
     return queued
 
 
-def _queue_unbound_readings(
+def _queue_unbound_readings(  # noqa: C901 - complexity exemption; split before adding branches
     review: Any,
     doc_id: str,
     artifact: PatentFactsArtifact,
@@ -292,12 +321,19 @@ def _queue_unbound_readings(
     The candidates are not "the page the table is on": a reading sits in a result
     table while its compound is drawn in the example section that prepares it.
     So the scope is the section that declares the designation (its page range),
-    plus the reading page itself. A reading whose section drew nothing is a source
-    fact, not a review question, and is not queued.
+    plus the reading page itself. A reading whose section drew nothing, or whose
+    candidates carry no label claiming the designation, is a coverage fact rather
+    than a human choice, and is not queued.
 
     Confirming the item with ``choice=<candidate mol_id>`` writes the attribution
     (method=human) — that is the only thing a decision on this kind does.
     """
+    from mbforge.domain.patent import designation_key
+    from mbforge.service.pipeline.patent.candidate_labels import (
+        candidate_designation_keys,
+        candidate_label_keys,
+    )
+
     if library_root is not None:
         # Every recognized structure, not only the persistable ones: a drawing
         # the pipeline flagged for review is still a candidate a human can pick.
@@ -346,6 +382,7 @@ def _queue_unbound_readings(
                     "crop_relpath": (
                         str(detection.image_path) if detection.image_path else None
                     ),
+                    "label_keys": sorted(candidate_designation_keys(candidate)),
                 },
             )
         )
@@ -369,9 +406,6 @@ def _queue_unbound_readings(
     # to decide a link to a drawing that already carries the designation, and the
     # queue called that "the document never drew it" while the dataset called it
     # "detected but unmatched". One source of truth answers both.
-    from mbforge.domain.patent import designation_key
-    from mbforge.service.pipeline.patent.candidate_labels import candidate_label_keys
-
     carried = set()
     for candidate in candidates:
         carried |= candidate_label_keys(candidate)
@@ -408,8 +442,6 @@ def _queue_unbound_readings(
         if not designation or not measurement_id:
             continue
         scope: set[int] = set()
-        if isinstance(page, int):
-            scope.update({page - 1, page, page + 1})
         section = None
         if entry is not None:
             section = sections.get(str(entry.get("section_id") or ""))
@@ -418,9 +450,35 @@ def _queue_unbound_readings(
             end = section.get("page_end")
             if isinstance(start, int) and isinstance(end, int):
                 scope.update(range(start, end + 1))
-        scope |= declared.get(designation, set())
-        picked = [item for pages, item in drawn if pages & scope]
+
+        # Prefer the section that declares the designation. A family suffix
+        # such as ``8-P2`` falls back to its base example (``8``) before page
+        # proximity is allowed: the latter can only offer arbitrary structures
+        # from the neighbouring pages (a page-93 compound for a page-94 row).
+        declared_scope = declared.get(designation, set())
+        if not declared_scope:
+            base = _base_compound_key(designation)
+            if base and base != designation:
+                declared_scope = declared.get(base, set())
+        if declared_scope:
+            scope.update(declared_scope)
+        elif not scope and isinstance(page, int):
+            scope.update({page - 1, page, page + 1})
+
+        target_keys = {designation_key(designation)}
+        base_key = _base_compound_key(designation)
+        if base_key:
+            target_keys.add(base_key)
+        picked = [
+            item
+            for pages, item in drawn
+            if pages & scope and target_keys.intersection(item.get("label_keys") or ())
+        ]
         if not picked:
+            # A page/section can contain structures without a single one that
+            # claims this designation. Presenting them as candidates asks a
+            # person to guess; the break is label/structure coverage, not a
+            # human choice. Keep the reading unbound and let the issue surface.
             continue
         review.insert_review_item(
             item_id=stable_id("unbound", doc_id, measurement_id),
@@ -468,7 +526,6 @@ def _reading_rows(
 
     readings = measurement_records(
         doc_id=artifact.doc_id,
-        run_id=artifact.run_id or None,
         measurements=artifact.measurements,
         assay_methods=artifact.assay_methods,
     )
@@ -599,6 +656,10 @@ def load_patent_facts(
         if not payload:
             return None
         payload = {**payload, "revision": int(state.get("revision") or 0)}
+        # ``run_id`` was retired with the per-run queue: a snapshot committed
+        # before that change still carries it, and the artifact model rejects
+        # unknown keys.
+        payload.pop("run_id", None)
         try:
             artifact = PatentFactsArtifact.model_validate(payload)
         except Exception as exc:  # noqa: BLE001 — a broken snapshot reads as absent
@@ -614,6 +675,7 @@ def load_patent_facts(
     )
     if data is None:
         return None
+    data.pop("run_id", None)
     try:
         return PatentFactsArtifact.model_validate(data).model_copy(
             update={"projection_status": "legacy"}

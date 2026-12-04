@@ -142,7 +142,7 @@ def propose_items(
         previous = state["payload"] if state else {}
         history = list(previous.get("history") or [])[-HISTORY_LIMIT:]
         if state is not None and previous.get("proposal"):
-            history = (history + [previous["proposal"]])[-HISTORY_LIMIT:]
+            history = ([*history, previous["proposal"]])[-HISTORY_LIMIT:]
         payload = {
             "source": "ai",
             "proposal": proposal.model_dump(),
@@ -199,8 +199,8 @@ def apply_proposal_payload(
 
 __all__ = [
     "DECIDED_STATUSES",
-    "apply_proposal_payload",
     "_target_exists",
-    "propose_items",
+    "apply_proposal_payload",
     "proposal_item_id",
+    "propose_items",
 ]

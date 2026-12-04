@@ -20,6 +20,7 @@ from mbforge.service.pipeline.detection.text_label_assignment import (
     TextDesignation,
     assign_text_labels,
     bare_designation,
+    document_spellings,
     page_designations,
     reconcile_printed_spelling,
     to_top_down,
@@ -350,3 +351,56 @@ def test_a_caption_row_assigns_all_four_columns_not_only_the_outer_two() -> None
         "1-255-C": "mol-c",
         "1-255-D": "mol-d",
     }
+
+
+def test_a_scan_page_falls_back_to_the_documents_own_numbering() -> None:
+    """CN121717757A captions a scan's drawings `1-58`; the document numbers `I-…`.
+
+    The page prints only the flattened spelling, so no page-local evidence can
+    prefer the letter — the document's own designations have to decide.
+    """
+    document = ["I-2", "I-47-A", "I-233-A", "I-58"]
+
+    assert reconcile_printed_spelling("1-58", ["1-58"], document) == "I-58"
+    # One letter suffix is part of the series; a middle letter group is not.
+    assert reconcile_printed_spelling("1-233-A", ["1-233-A"], document) == "I-233-A"
+    assert reconcile_printed_spelling("1-C-1-2", ["1-C-1-2"], document) == "1-C-1-2"
+
+
+def test_a_mixed_numbering_document_keeps_the_digit_head() -> None:
+    """A document that numbers both ways makes the head undecidable, so it stands."""
+    document = ["I-2", "1-2", "I-47-A"]
+
+    assert reconcile_printed_spelling("1-58", ["1-58"], document) == "1-58"
+
+
+def test_two_printed_spellings_outrank_the_document_convention() -> None:
+    """The page's own ambiguity is stronger evidence than the document's habit."""
+    document = ["I-2", "I-58"]
+
+    assert (
+        reconcile_printed_spelling("1-60-3", ["I-60-3", "1-60-3"], document) == "1-60-3"
+    )
+
+
+def test_the_document_census_counts_prose_and_ignores_captions() -> None:
+    """A drawing caption is the isolated read being corrected, so it cannot vote.
+
+    Counting captions would let the flattened spelling outvote the prose that keeps
+    the series letter, and the document-level fallback would then never fire.
+    """
+    page_one = [
+        {"kind": "text", "type": "text", "text": "称取化合物I-58(100mg)，加入DMSO"},
+        {"kind": "figno", "type": "figure", "text": "1-58"},
+    ]
+    page_two = [
+        {"kind": "figno", "type": "figure", "text": "1-59"},
+        {"kind": "text", "type": "text", "text": "[0355]实施例1(化合物I-47-A)"},
+    ]
+
+    spellings = document_spellings([page_one, page_two])
+
+    assert "I-58" in spellings
+    assert "I-47-A" in spellings
+    assert "1-58" not in spellings
+    assert "1-59" not in spellings

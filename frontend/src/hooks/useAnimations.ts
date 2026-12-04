@@ -8,7 +8,7 @@
  *   <motion.div variants={fadeUp} initial="hidden" animate="visible">
  */
 
-import { Variants } from 'framer-motion'
+import { type Variants } from 'framer-motion'
 
 // ============================================================================
 // 基础动画变体

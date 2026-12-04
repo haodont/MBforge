@@ -19,7 +19,7 @@ from collections.abc import Callable
 
 from mbforge.foundation.logger import get_logger
 from mbforge.service.pipeline.stage import PipelineErrorCode
-from mbforge.service.ports.pipeline import TaskCancelledError  # noqa: F401 — re-export
+from mbforge.service.ports.pipeline import TaskCancelledError
 
 logger = get_logger("mbforge.service.pipeline.cancellation")
 

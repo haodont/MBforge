@@ -118,7 +118,7 @@ def cleanup_staging(
         return
     try:
         shutil.rmtree(verified)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - cleanup failure is logged, not raised
         logger.error(
             "Failed to clean staged artifacts: reason=%s path=%s error=%s",
             ARTIFACT_CLEANUP_FAILED,

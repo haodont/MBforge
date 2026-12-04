@@ -14,10 +14,10 @@ import { useQueueLogs } from './useQueueLogs'
 import { deduplicateTasksByDocId } from './queueUtils'
 import {
   useIngestQueue,
-  useIngestStats,
   useWorkerStatus,
 } from '@/api/query/hooks'
 import { useIngestSSE } from '@/api/query/useIngestSSE'
+import type { QueueStats } from '@/api/http/ingest_queue'
 
 import { useAppContext } from '../../context/AppContext'
 
@@ -27,23 +27,43 @@ export default function ProcessingQueue() {
 
   // ── React Query data ─────────────────────────────────────────
   const { data: tasks = [], isLoading } = useIngestQueue(libraryRoot)
-  const { data: stats } = useIngestStats(libraryRoot)
   const { data: workerData } = useWorkerStatus()
   const workerStatus = workerData?.status === 'online' ? 'online' : 'offline' as 'online' | 'offline' | 'unknown'
   const queueTasks = useMemo(() => deduplicateTasksByDocId(tasks), [tasks])
+
+  // One queue read feeds both the task list and the stat pills: the counts are
+  // derived from the same rows, so there is no second queue endpoint.
+  const stats = useMemo<QueueStats>(() => {
+    const byStatus = new Map<string, number>()
+    for (const task of queueTasks) {
+      byStatus.set(task.status, (byStatus.get(task.status) ?? 0) + 1)
+    }
+    return {
+      total: queueTasks.length,
+      pending: byStatus.get('pending') ?? 0,
+      processing: byStatus.get('processing') ?? 0,
+      done: byStatus.get('done') ?? 0,
+      failed: byStatus.get('failed') ?? 0,
+      cancelled: byStatus.get('cancelled') ?? 0,
+      by_status: Object.fromEntries(byStatus),
+    }
+  }, [queueTasks])
 
   // ── Feature hooks ────────────────────────────────────────────
   const { filter, setFilter, hideDone, setHideDone, visibleTasks, counts } = useQueueFilters(queueTasks)
   const { logMap, expandedLogDocs, toggleLogs, logSources } = useQueueLogs({ libraryRoot, tasks })
 
-  // Track the "most interesting" processing run for SSE subscription.
-  const activeRunId = useMemo(() => {
-    const processing = queueTasks.find(t => t.status === 'processing')
-    return processing?.run_id ?? null
+  // Track the "most interesting" processing attempt for SSE subscription.
+  const activeTask = useMemo(() => {
+    return queueTasks.find(t => t.status === 'processing') ?? null
   }, [queueTasks])
 
   // SSE bridge — pushes real-time stage changes into the query cache.
-  useIngestSSE({ libraryRoot, runId: activeRunId })
+  useIngestSSE({
+    libraryRoot,
+    docId: activeTask?.doc_id ?? null,
+    jobId: activeTask?.job_id ?? null,
+  })
 
   // Live "now" timestamp for elapsed-time displays.
   const [now, setNow] = useState(() => Date.now())

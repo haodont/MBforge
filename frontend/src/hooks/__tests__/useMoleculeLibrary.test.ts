@@ -1,10 +1,8 @@
 /**
  * useMoleculeLibrary.ts — molecule library hook (covered module at top).
  *
- * Protects the state transitions that callers depend on: the mount fetch
- * populating data/metadata, selection management (toggle / select-all /
- * clear / select-all-results beyond the current page) and filter-driven
- * refetches.
+ * Protects the state transitions callers depend on: the mount fetch populating
+ * data/metadata, and pagination/filter changes resetting the page and refetching.
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest'
@@ -49,15 +47,11 @@ function renderLibrary(root: string) {
   })
 }
 
-function page(
-  items: MoleculeRecord[],
-  total: number,
-  matchingIds: string[],
-) {
+function page(items: MoleculeRecord[], total: number) {
   return {
     items,
     total,
-    matching_ids: matchingIds,
+    matching_ids: items.map((item) => item.mol_id),
     source_types: ['text'],
     source_docs: ['doc1'],
   }
@@ -68,8 +62,11 @@ describe('useMoleculeLibrary', () => {
     vi.clearAllMocks()
   })
 
-  it('loads molecules on mount and manages selection', async () => {
-    mockList.mockResolvedValue(page([mockMolecule, secondMolecule], 2, ['m1', 'm2']))
+  it('loads on mount, then pages and refilters without losing the server total', async () => {
+    mockList
+      .mockResolvedValueOnce(page([mockMolecule, secondMolecule], 2))
+      .mockResolvedValueOnce(page([mockMolecule], 2))
+      .mockResolvedValueOnce(page([{ ...secondMolecule, activity: null }], 1))
 
     const { result } = renderLibrary('/project')
 
@@ -78,49 +75,14 @@ describe('useMoleculeLibrary', () => {
     expect(result.current.molecules).toEqual([mockMolecule, secondMolecule])
     expect(result.current.totalCount).toBe(2)
     expect(result.current.error).toBeNull()
-
-    act(() => {
-      result.current.toggleSelection('m1')
-    })
-    expect(result.current.selectedIds.has('m1')).toBe(true)
-
-    act(() => {
-      result.current.toggleSelection('m1')
-    })
-    expect(result.current.selectedIds.has('m1')).toBe(false)
-
-    act(() => {
-      result.current.selectAll()
-    })
-    expect(result.current.selectedIds.size).toBe(2)
-
-    act(() => {
-      result.current.clearSelection()
-    })
-    expect(result.current.selectedIds.size).toBe(0)
-  })
-
-  it('selects all matching results beyond the current page and refetches on filter change', async () => {
-    mockList
-      .mockResolvedValueOnce(page([mockMolecule, secondMolecule], 2, ['m1', 'm2']))
-      .mockResolvedValueOnce(page([mockMolecule], 2, ['m1', 'm2']))
-      .mockResolvedValueOnce(page([{ ...secondMolecule, activity: null }], 1, ['m2']))
-
-    const { result } = renderLibrary('/project')
-    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.sourceDocOptions).toEqual(['doc1'])
 
     act(() => {
       result.current.setPagination({ page: 1, pageSize: 1 })
     })
     await waitFor(() => expect(result.current.molecules).toHaveLength(1))
 
-    // Selection follows the server-reported match set, not just the page.
-    act(() => {
-      result.current.selectAllResults?.()
-    })
-    expect(result.current.selectedIds).toEqual(new Set(['m1', 'm2']))
-
-    // A filter change refetches and replaces the visible rows.
+    // A filter change resets to page 1 and replaces the visible rows.
     act(() => {
       result.current.setFilters((previous) => ({
         ...previous,
@@ -129,5 +91,6 @@ describe('useMoleculeLibrary', () => {
     })
     await waitFor(() => expect(result.current.totalCount).toBe(1))
     expect(result.current.molecules.map((item) => item.mol_id)).toEqual(['m2'])
+    expect(result.current.pagination.page).toBe(1)
   })
 })

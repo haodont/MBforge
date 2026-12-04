@@ -1,9 +1,8 @@
 /** React Query hooks for the ingest queue (pipeline tasks). */
 
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, type useQueryClient } from '@tanstack/react-query'
 import {
   ingestList,
-  ingestStats,
   ingestWorkerStatus,
   ingestGetLogs,
 } from '../../http/ingest_queue'
@@ -28,15 +27,6 @@ export function useIngestQueue(libraryRoot: string) {
         ? 10_000
         : false
     },
-  })
-}
-
-/** Queue statistics (total / pending / processing / done / failed / …). */
-export function useIngestStats(libraryRoot: string) {
-  return useQuery({
-    queryKey: queryKeys.ingest.stats(libraryRoot),
-    queryFn: () => ingestStats(libraryRoot),
-    refetchInterval: 10_000,
   })
 }
 

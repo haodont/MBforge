@@ -3,7 +3,7 @@
  *
  * Jump to an ``initialPage``, scroll to an ``initialBbox`` once the page is
  * rendered, select an ``initialEvidenceId``, and drop the per-page selection
- * (evidence / inline edit / OCR overlay) whenever the visible page changes.
+ * (evidence / OCR overlay) whenever the visible page changes.
  */
 
 import { useEffect, useRef } from 'react'
@@ -22,7 +22,6 @@ export interface UsePdfDeepLinkArgs {
   scrollToDetection: (detection: ExtractionResult) => void
   setSelectedEvidenceId: Dispatch<SetStateAction<string | null>>
   setSelectedOcrIndex: Dispatch<SetStateAction<number | null>>
-  setEditingDetectionIndex: Dispatch<SetStateAction<number | null>>
 }
 
 export function usePdfDeepLink({
@@ -36,18 +35,16 @@ export function usePdfDeepLink({
   scrollToDetection,
   setSelectedEvidenceId,
   setSelectedOcrIndex,
-  setEditingDetectionIndex,
 }: UsePdfDeepLinkArgs): void {
   // Guards re-scrolling to the same deep-linked bbox across renders.
   const deepLinkKeyRef = useRef<string | null>(null)
   const appliedNavigationRef = useRef<string | null>(null)
 
-  // Any page change drops the current evidence / inline-edit / OCR selection.
+  // Any page change drops the current evidence / OCR selection.
   useEffect(() => {
     setSelectedEvidenceId(null)
     setSelectedOcrIndex(null)
-    setEditingDetectionIndex(null)
-  }, [currentPage, setSelectedEvidenceId, setSelectedOcrIndex, setEditingDetectionIndex])
+  }, [currentPage, setSelectedEvidenceId, setSelectedOcrIndex])
 
   useEffect(() => {
     if (!initialPage) return

@@ -18,39 +18,22 @@ def _link(method: str, status: str, mol_id: str) -> dict[str, str]:
     return {"method": method, "review_status": status, "mol_id": mol_id}
 
 
-def test_human_outranks_agent_and_rule() -> None:
-    links = [
-        _link("rule", "accepted", "rule-mol"),
-        _link("agent", "accepted", "agent-mol"),
-        _link("human", "accepted", "human-mol"),
-    ]
-    assert effective_attribution(links)["mol_id"] == "human-mol"
+def test_effective_attribution_precedence() -> None:
+    """Human > agent > rule; a rejected or pending link never outranks an
+    accepted one, and no usable link returns None."""
+    human = _link("human", "accepted", "human-mol")
+    agent = _link("agent", "accepted", "agent-mol")
+    rule = _link("rule", "accepted", "rule-mol")
 
+    assert effective_attribution([rule, agent, human])["mol_id"] == "human-mol"
+    assert effective_attribution([rule, agent])["mol_id"] == "agent-mol"
+    assert effective_attribution([human, agent])["mol_id"] == "human-mol"
 
-def test_agent_outranks_rule() -> None:
-    links = [
-        _link("rule", "accepted", "rule-mol"),
-        _link("agent", "accepted", "agent-mol"),
-    ]
-    assert effective_attribution(links)["mol_id"] == "agent-mol"
+    rejected_human = _link("human", "rejected", "human-mol")
+    assert effective_attribution([rejected_human, agent])["mol_id"] == "agent-mol"
 
+    pending = _link("agent", "pending", "pending-mol")
+    assert effective_attribution([pending, agent])["mol_id"] == "agent-mol"
 
-def test_a_rejected_human_link_does_not_win() -> None:
-    links = [
-        _link("human", "rejected", "human-mol"),
-        _link("agent", "accepted", "agent-mol"),
-    ]
-    assert effective_attribution(links)["mol_id"] == "agent-mol"
-
-
-def test_accepted_outranks_pending_within_one_method() -> None:
-    links = [
-        _link("agent", "pending", "pending-mol"),
-        _link("agent", "accepted", "accepted-mol"),
-    ]
-    assert effective_attribution(links)["mol_id"] == "accepted-mol"
-
-
-def test_no_usable_link_returns_none() -> None:
     assert effective_attribution([]) is None
-    assert effective_attribution([_link("human", "rejected", "human-mol")]) is None
+    assert effective_attribution([rejected_human]) is None

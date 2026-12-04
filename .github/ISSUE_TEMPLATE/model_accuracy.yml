@@ -7,7 +7,7 @@ body:
     id: stage
     attributes:
       label: 出错阶段
-      options: ["Molecule detection", "MolScribe / SMILES", "Coreference / label OCR", "PDF OCR", "Activity extraction", "Unknown"]
+      options: ["Molecule detection", "MolParser / SMILES", "Coreference / label OCR", "PDF OCR", "Activity extraction", "Unknown"]
     validations:
       required: true
   - type: input

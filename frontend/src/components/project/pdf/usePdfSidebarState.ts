@@ -35,8 +35,6 @@ export interface UsePdfSidebarStateResult {
   setSidePaneTab: Dispatch<SetStateAction<PdfSidePaneTab>>
   selectedEvidenceId: string | null
   setSelectedEvidenceId: Dispatch<SetStateAction<string | null>>
-  editingDetectionIndex: number | null
-  setEditingDetectionIndex: Dispatch<SetStateAction<number | null>>
   continuousMode: boolean
   toggleContinuousMode: () => void
 }
@@ -51,7 +49,6 @@ export function usePdfSidebarState({
   const [sourcePaneWidth, setSourcePaneWidth] = useState<number | null>(null)
   const [sidePaneTab, setSidePaneTab] = useState<PdfSidePaneTab>(initialSidePaneTab ?? 'evidence')
   const [selectedEvidenceId, setSelectedEvidenceId] = useState<string | null>(null)
-  const [editingDetectionIndex, setEditingDetectionIndex] = useState<number | null>(null)
   const [continuousMode, setContinuousMode] = useState(
     () => (viewerKey ? loadPersistedViewerState(viewerKey)?.continuousMode ?? false : false),
   )
@@ -76,7 +73,6 @@ export function usePdfSidebarState({
     sourcePaneWidth,
     sidePaneTab, setSidePaneTab,
     selectedEvidenceId, setSelectedEvidenceId,
-    editingDetectionIndex, setEditingDetectionIndex,
     continuousMode, toggleContinuousMode,
   }
 }

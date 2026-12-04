@@ -2,14 +2,14 @@ import { defineConfig, loadEnv } from 'vite'
 import react from '@vitejs/plugin-react'
 import path from 'path'
 import { readFileSync } from 'node:fs'
-import processShim from './process-shim.json'
+import processShim from './process-shim.json' with { type: 'json' }
 
 // Read version from frontend/package.json and bake it into the build
 // via Vite's `define`. Update by bumping `version` in package.json
 // (the same value is reported by the FastAPI `/openapi.json` `info.version`).
 // Resolved at config load time so the value is statically inlined.
 const pkg = JSON.parse(
-  readFileSync(path.resolve(__dirname, 'package.json'), 'utf-8'),
+  readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf-8'),
 )
 
 function readPort(value: string | undefined, fallback: number, name: string): number {
@@ -23,7 +23,7 @@ function readPort(value: string | undefined, fallback: number, name: string): nu
 }
 
 export default defineConfig(({ mode }) => {
-  const environment = { ...loadEnv(mode, __dirname, ''), ...process.env }
+  const environment = { ...loadEnv(mode, import.meta.dirname, ''), ...process.env }
   const backendHost = environment.MBFORGE_BACKEND_HOST ?? '127.0.0.1'
   const backendPort = readPort(
     environment.MBFORGE_BACKEND_PORT,
@@ -96,9 +96,9 @@ export default defineConfig(({ mode }) => {
     },
     resolve: {
     alias: {
-      '@': path.resolve(__dirname, './src'),
+      '@': path.resolve(import.meta.dirname, './src'),
       // Ketcher's browser build imports Node's EventEmitter directly.
-      events: path.resolve(__dirname, 'node_modules/events/events.js'),
+      events: path.resolve(import.meta.dirname, 'node_modules/events/events.js'),
     },
     },
     server: {

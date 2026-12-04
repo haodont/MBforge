@@ -23,8 +23,7 @@ from mbforge.service.capabilities.registry import (
     CapabilityResult,
     register,
 )
-from mbforge.service.dto.review import ReviewKind
-from mbforge.service.use_cases.documents.document_refs import short_doc_id
+from mbforge.service.dto.review import ReviewKind, ReviewNecessity
 from mbforge.service.use_cases.review_queue import queue_page, stats_summary
 
 #: Every kind the queue can hold. ``designation_unbound`` is in the DTO now;
@@ -72,7 +71,6 @@ class ReviewQueueEntry(BaseModel):
     item_id: str
     kind: str
     doc_id: str | None = None
-    short_id: str | None = None
     page: int | None = None
     bbox: list[float | None] | None = None
     name: str | None = None
@@ -80,6 +78,8 @@ class ReviewQueueEntry(BaseModel):
     confidence: float | None = None
     status: str
     reasons: list[str] = Field(default_factory=list)
+    #: Why the item exists and what a decision changes in the SAR result.
+    necessity: ReviewNecessity | None = None
     created_at: str | None = None
     #: What the reviewer actually decides — the per-kind detail the review
     #: center renders (a reading's candidates, a proposal's before/after).
@@ -100,7 +100,6 @@ def _queue_entry(item: dict[str, object]) -> ReviewQueueEntry:
         item_id=str(item["id"]),
         kind=str(item["kind"]),
         doc_id=str(doc_id) if doc_id else None,
-        short_id=short_doc_id(str(doc_id)) if doc_id else None,
         page=item.get("page") if isinstance(item.get("page"), int) else None,
         bbox=item.get("bbox") if isinstance(item.get("bbox"), list) else None,
         name=str(item["name"]) if item.get("name") else None,
@@ -114,6 +113,9 @@ def _queue_entry(item: dict[str, object]) -> ReviewQueueEntry:
         reasons=[str(reason) for reason in reasons]
         if isinstance(reasons, list)
         else [],
+        necessity=(
+            item.get("necessity") if isinstance(item.get("necessity"), dict) else None
+        ),
         created_at=str(item["created_at"]) if item.get("created_at") else None,
         payload=(
             dict(item["payload"]) if isinstance(item.get("payload"), dict) else {}
@@ -168,12 +170,12 @@ register(
             "decide on its own (low-confidence or unparsable structures, "
             "ambiguous designations, disputed patent facts, AI proposals). "
             "Returns pending items by default with their kind, "
-            "item_id, document/short_id, page, bbox, name, SMILES and "
+            "item_id, document id, page, bbox, name, SMILES and "
             "confidence, plus per-kind counts. Each row is the same item the "
             "review center shows: kind + item_id address it in the web route "
             "/review?kind=&id=, and ``payload`` carries what the reviewer "
-            "actually decides. Read-only; a decision needs the human in the "
-            "review center, never a capability call."
+            "actually decides. Read-only; recording the person's decision is "
+            "``decide_review``, which you may call only after they answer."
         ),
         input_model=ListReviewQueueInput,
         output_model=ListReviewQueueOutput,

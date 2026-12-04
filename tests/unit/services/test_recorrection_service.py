@@ -27,7 +27,12 @@ def temp_library():
         root = Path(tmpdir)
         db = DatabaseManager.get(str(root))
         db.initialize()
-        yield str(root)
+        try:
+            yield str(root)
+        finally:
+            # The cached connection keeps library.db open; close it before the
+            # temporary directory is removed (Windows refuses the delete).
+            db.close()
 
 
 @pytest.fixture

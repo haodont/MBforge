@@ -52,6 +52,17 @@ _ROUTE_PRODUCT_RE = re.compile(
     r"(?:[\u4e00-\u9fff]{0,4}(?:固体|粉末|油状物|油状|晶体))?\s*"
     r"(化合物\s*\d+[A-Za-z]?(?:-\d+)?)"
 )
+#: A product statement that puts the amount first and prints no verb:
+#: ``[0669]合成方法参考实施例25,13.47mg化合物49.`` A mass is the signal — a plain
+#: mention (``加入5mg化合物3``) carries one too, so :func:`quantity_product_labels`
+#: also requires the mention to close the passage.
+_QUANTITY_PRODUCT_RE = re.compile(
+    r"\d+(?:\.\d+)?\s*(?:mg|g|kg|μg|ug)\s*[,，]?\s*"
+    r"(化合物\s*\d+[A-Za-z]?(?:-\d+)?)"
+)
+#: Punctuation that may follow a product statement without making it a mention.
+_TRAILING_PUNCTUATION = " \t\r\n。.;；,，:："
+
 #: A shared-method or precedent sentence: the fact that a group of compounds was
 #: made the same way (``synthesized using a similar method``, ``参考实施例1方法``).
 _METHOD_NOTE_RE = re.compile(
@@ -88,6 +99,12 @@ _STEP_HEADING_RE = re.compile(
 #: A CN example heading that states no verb: ``[0625] 实施例44``. Its product is
 #: printed in the body below it (``得到33.75mg化合物44``), not in the title.
 _BARE_EXAMPLE_HEADING_RE = re.compile(r"(?:实施例|実施例)\s*[\dA-Za-z-]+")
+#: The same heading in an English filing: ``Example S01``, ``Example 169:``.
+#: A WO/US preparation prints no ``实施例`` at all, so without this the line's
+#: owner search never reaches the section that prepares the compound.
+_EXAMPLE_CODE_RE = re.compile(
+    r"(?:实施例|実施例|Example)\s*([\dA-Za-z][\dA-Za-z-]*)", re.IGNORECASE
+)
 
 #: The heading usually names its product in parentheses after the chemistry:
 #: ``…甲酰胺(A1-6)的合成``.
@@ -121,9 +138,7 @@ _MS_MZ_VALUE_FIRST_RE = re.compile(
     re.IGNORECASE,
 )
 #: A bare ``m/z 456.2`` line with no adduct.
-_MS_MZ_PLAIN_RE = re.compile(
-    r"m/z[^0-9]{0,12}(?P<mz>\d+(?:\.\d+)?)", re.IGNORECASE
-)
+_MS_MZ_PLAIN_RE = re.compile(r"m/z[^0-9]{0,12}(?P<mz>\d+(?:\.\d+)?)", re.IGNORECASE)
 #: Proton/electron-accurate adduct corrections (monoisotopic masses + electron).
 ADDUCT_DELTA = {
     "+H": 1.00728,
@@ -150,8 +165,23 @@ ADDUCT_FRAGMENT_MASS = {
     "Boc": 100.05243,
     "TFA": 113.99286,
 }
-#: Tolerance the dormant matcher in ``detection/label_recovery`` already uses.
+#: Tolerance the printed-mass comparison uses. The literal is the schema
+#: default; callers read the configured value through ``mass_tolerance_da()`` so
+#: a different instrument resolution is a settings edit, not a source change.
 MASS_TOLERANCE_DA = 0.6
+
+
+def mass_tolerance_da() -> float:
+    """Configured mass-agreement tolerance, in daltons."""
+    from mbforge.foundation.config import load_patent_rules
+
+    return load_patent_rules().mass_tolerance_da
+
+
+def _heading_lookback() -> int:
+    from mbforge.foundation.config import load_patent_rules
+
+    return load_patent_rules().characterization_heading_lookback
 
 
 def _family_issues(
@@ -295,6 +325,23 @@ def extract_synthesis_routes(
 #: CDCl3) δ …``, ``MS (ESI) m/z: 456.2 [M+H]+``, ``LCMS: m/z 329.0 [M+H]+``,
 
 
+def quantity_product_labels(text: str) -> list[str]:
+    """The product a preparation states as ``13.47mg化合物49`` with no verb.
+
+    CN120943813A's 实施例49 closes with ``合成方法参考实施例25,13.47mg化合物49.``: the
+    amount is printed, the verb is not. The mass alone is not enough to identify a
+    product (a step weighs out reagents too), so the designation must also end the
+    passage it appears in — that is where a preparation states what it produced.
+    """
+    matches = list(_QUANTITY_PRODUCT_RE.finditer(text or ""))
+    if not matches:
+        return []
+    last = matches[-1]
+    if (text or "")[last.end(1) :].strip(_TRAILING_PUNCTUATION):
+        return []
+    return [last.group(1).strip()]
+
+
 def declared_product_labels(text: str) -> list[str]:
     """Return the compound designations a preparation passage prints as its product.
 
@@ -325,7 +372,6 @@ def _technique_of(line: str) -> str | None:
 
 
 #: A preparation step's own heading: ``第三步：(1S,3R)-…(A1-6)的合成``. A
-
 
 
 def _example_body_product_keys(
@@ -367,7 +413,7 @@ def _characterization_owner(
     """
     if order <= 0:
         return ""
-    for back in range(1, _CHARACTERIZATION_HEADING_LOOKBACK + 1):
+    for back in range(1, _heading_lookback() + 1):
         index = order - back
         if index < 0:
             break
@@ -396,6 +442,57 @@ def _characterization_owner(
     return ""
 
 
+def _example_heading_code(text: str) -> str:
+    """The token an example heading prints (``Example S01`` → ``S01``)."""
+    match = _EXAMPLE_CODE_RE.search(text or "")
+    return match.group(1) if match is not None else ""
+
+
+def _example_scope_owner(
+    evidence: Sequence[SourceEvidence],
+    row: SourceEvidence,
+    order: int,
+    candidates: Sequence[Any],
+) -> str:
+    """The example a printed spectrum belongs to by where it is printed.
+
+    A WO/US filing heads the section that prepares a compound with
+    ``Example S01`` and prints that compound's LC-MS inside it; the heading names
+    no product in a phrase this parser understands, so the designation has to
+    come from the section itself. The link is made only when the section's page
+    carries exactly one concrete structure — several drawings mean a product and
+    its intermediates, and picking one would bind a mass to the wrong molecule.
+    """
+    if order <= 0 or not candidates:
+        return ""
+    code = ""
+    for back in range(1, _heading_lookback() + 1):
+        index = order - back
+        if index < 0:
+            break
+        previous = evidence[index]
+        if previous.page != row.page:
+            break
+        code = _example_heading_code(previous.raw_text or "")
+        if code:
+            break
+    if not code:
+        return ""
+    printed: list[str] = []
+    for candidate in candidates:
+        smiles = str(getattr(candidate, "canonical_smiles", "") or "").strip()
+        if not smiles or "*" in smiles:
+            continue
+        pages = {
+            detection.page + 1
+            for detection in (getattr(candidate, "detections", None) or [])
+            if isinstance(getattr(detection, "page", None), int)
+        }
+        if row.page in pages:
+            printed.append(smiles)
+    return code if len(set(printed)) == 1 else ""
+
+
 def _product_phrase_keys(text: str) -> list[str]:
     """Designations the passage names after a product verb (得/得到/制得).
 
@@ -412,7 +509,9 @@ def _product_phrase_keys(text: str) -> list[str]:
 
 
 def extract_characterization(
-    evidence: Sequence[SourceEvidence], doc_id: str
+    evidence: Sequence[SourceEvidence],
+    doc_id: str,
+    candidates: Sequence[Any] = (),
 ) -> list[dict]:
     """Extract printed spectra and elemental data, verbatim, with their owner.
 
@@ -458,6 +557,8 @@ def extract_characterization(
                     label_key = product_keys[0]
             if not label_key:
                 label_key = _characterization_owner(evidence, row, order)
+            if not label_key:
+                label_key = _example_scope_owner(evidence, row, order, candidates)
             characterization_id = stable_id(
                 "characterization", doc_id, row.evidence_id, technique, stripped
             )
@@ -556,7 +657,7 @@ def find_mass_mismatches(
     characterizations: Sequence[dict],
     candidates: Sequence[Any],
     *,
-    tolerance: float = MASS_TOLERANCE_DA,
+    tolerance: float | None = None,
 ) -> list[dict]:
     """Printed MS mass versus the mass of the structure that claims the label.
 
@@ -565,9 +666,10 @@ def find_mass_mismatches(
     designation disagree, which is worth a human's attention — and nothing here
     writes a SMILES or picks a replacement.
     """
-    from mbforge.service.pipeline.detection.label_recovery import exact_mass
+    from mbforge.foundation.chemistry import exact_mass
     from mbforge.service.pipeline.patent.candidate_labels import candidate_label_keys
 
+    tolerance = mass_tolerance_da() if tolerance is None else tolerance
     by_key: dict[str, Any] = {}
     for candidate in candidates:
         for key in candidate_label_keys(candidate):
@@ -625,7 +727,7 @@ def mass_consistent_structures(
     candidates: Sequence[Any],
     label_key: str,
     *,
-    tolerance: float = MASS_TOLERANCE_DA,
+    tolerance: float | None = None,
     section_ids: Sequence[str] = (),
 ) -> list[Any]:
     """The structures whose calculated ion mass matches the mass printed for a label.
@@ -639,8 +741,9 @@ def mass_consistent_structures(
     Returns every candidate consistent with every mass printed for the label; an
     empty list means the printed mass does not decide (no line, or both match).
     """
-    from mbforge.service.pipeline.detection.label_recovery import exact_mass
+    from mbforge.foundation.chemistry import exact_mass
 
+    tolerance = mass_tolerance_da() if tolerance is None else tolerance
     printed: list[tuple[float, float]] = []
     section_scoped = False
     for item in characterizations:
@@ -650,9 +753,9 @@ def mass_consistent_structures(
         # that prepares it: a CN example prints ``MS…470.2`` for its product and
         # the table cites the compound under the example's number.
         by_name = str(item.get("label_key") or "") == label_key
-        by_section = bool(section_ids) and str(
-            item.get("section_id") or ""
-        ) in section_ids
+        by_section = (
+            bool(section_ids) and str(item.get("section_id") or "") in section_ids
+        )
         if not by_name and not by_section:
             continue
         section_scoped = section_scoped or (by_section and not by_name)
@@ -670,6 +773,7 @@ def mass_consistent_structures(
         )
         if structure_mass is None:
             continue
+
         def _matches(item: tuple[float, float], mass: float = structure_mass) -> bool:
             mz, adduct = item
             delta = adduct_mass_delta(adduct)

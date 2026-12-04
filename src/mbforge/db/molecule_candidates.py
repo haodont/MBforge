@@ -2,8 +2,8 @@
 
 Extract and Patent stages hand parsed candidates to these functions, which
 upsert the molecules table plus the per-detection rows and optional activity
-updates.  Query/CRUD access lives in ``molecule_store``; the detection cache
-lookup/save API lives in ``detection_store``.
+updates.  Query/CRUD access lives in ``db/molecules/catalog.py``; the detection
+cache lookup/save API lives in ``detection_store``.
 """
 
 from __future__ import annotations
@@ -14,6 +14,11 @@ from pathlib import Path
 from typing import Any
 
 from mbforge.db.sqlite.database import DatabaseManager
+from mbforge.db.sqlite.molecule_index import (
+    delete_molecule_from_mol_search,
+    sync_molecule_fingerprint,
+    sync_molecule_to_mol_search,
+)
 
 # Caps for the merged evidence context text (PIPE-05). The total cap preserves
 # the historical 500-char storage budget of ``evidence.context_text``; the
@@ -58,17 +63,24 @@ def _candidate_labels(candidate: Any) -> str:
     drawings differ. The ``labels`` column keeps all of them, so a read that
     asks "does this document draw compound X?" sees every name the molecule
     answers to, not only the first one written.
+
+    A designation the recognizer read out of a drawing's *surrounding* text is
+    not one of those names: on US20220401435A1 the prose beside a Markush
+    template read ``GE0118 GE0119 NH CH3``, so both numbers were recorded as
+    detections of one structure and ``labels`` then claimed the document drew
+    GE0118 — a compound it only ever names. A label has to come from a drawing
+    that actually carried it, so only ``ocr_labels`` (a crop or the page's own
+    printed caption) qualifies.
     """
     properties = getattr(candidate, "properties", {})
+    if not isinstance(properties, dict):
+        return "[]"
     names: list[str] = []
-    if isinstance(properties, dict):
-        for key in ("detection_names", "name_candidates"):
-            value = properties.get(key)
-            if isinstance(value, list):
-                for item in value:
-                    name = item.get("name") if isinstance(item, dict) else item
-                    if isinstance(name, str) and name.strip() and name not in names:
-                        names.append(name)
+    printed = properties.get("ocr_labels")
+    if isinstance(printed, list):
+        for item in printed:
+            if isinstance(item, str) and item.strip() and item not in names:
+                names.append(item)
     return json.dumps(names, ensure_ascii=False)
 
 
@@ -85,9 +97,7 @@ def _candidate_properties(candidate: Any) -> str:
     return json.dumps(properties, ensure_ascii=False, default=str)
 
 
-def _persist_loop(
-    active_conn: Any, db: Any, doc_id: str, candidates: Sequence[Any]
-) -> int:
+def _persist_loop(active_conn: Any, doc_id: str, candidates: Sequence[Any]) -> int:
     """Upsert molecules and detection rows on one connection."""
     persisted = 0
     for c in candidates:
@@ -101,7 +111,7 @@ def _persist_loop(
             evidence_source = "image"
         # Remove stale FTS entries before touching the row so that FTS5
         # external-content DELETE can still see the old values.
-        db.delete_molecule_from_mol_search(active_conn, canonical_smiles)
+        delete_molecule_from_mol_search(active_conn, canonical_smiles)
         active_conn.execute(
             """
             INSERT INTO molecules
@@ -134,8 +144,8 @@ def _persist_loop(
                 _candidate_properties(c),
             ),
         )
-        db.sync_molecule_to_mol_search(active_conn, canonical_smiles)
-        db.sync_molecule_fingerprint(active_conn, canonical_smiles)
+        sync_molecule_to_mol_search(active_conn, canonical_smiles)
+        sync_molecule_fingerprint(active_conn, canonical_smiles)
         # ``molecule_detections`` is UNIQUE(mol_id, doc_id, page): a patent often
         # draws the same structure more than once on a page (a scheme and its
         # table row), and a plain INSERT raises on the second one — which used to
@@ -188,12 +198,11 @@ def persist_candidates(
     db = DatabaseManager.get(str(library_root))
     db.initialize()
     with db.connection() as active_conn:
-        return _persist_loop(active_conn, db, doc_id, candidates)
+        return _persist_loop(active_conn, doc_id, candidates)
 
 
 def persist_candidates_in_transaction(
     conn: Any,
-    db: Any,
     doc_id: str,
     candidates: Sequence[Any],
     activity_updates: Sequence[dict[str, Any]] | None = None,
@@ -230,7 +239,7 @@ def persist_candidates_in_transaction(
             f"WHERE doc_id = ? AND mol_id IN ({placeholders})",
             [doc_id, *chunk],
         )
-    persisted = _persist_loop(conn, db, doc_id, candidates)
+    persisted = _persist_loop(conn, doc_id, candidates)
     for update in activity_updates or ():
         conn.execute(
             "UPDATE molecules SET activity = ?, activity_type = ?, units = ? "
@@ -260,9 +269,9 @@ def replace_document_candidates(
     """
     db = DatabaseManager.get(str(library_root))
     db.initialize()
-    with db.transaction() as active_conn:
+    with db.connection() as active_conn:
         return persist_candidates_in_transaction(
-            active_conn, db, doc_id, candidates, activity_updates
+            active_conn, doc_id, candidates, activity_updates
         )
 
 

@@ -1,15 +1,20 @@
-"""Ingest use-case facade — the single entry point for queue operations.
+"""Ingest use-case facade — the single entry point for job operations.
 
-All paths that need to submit a document for pipeline processing go
-through :func:`enqueue`.  The caller provides a ``doc_id`` and a
-``library_root``; the facade loads the document's registry row to resolve
-the source file path, creates an ``ingest_queue`` row (via the infra queue
-DAO), and wakes the per-library queue worker.
+All paths that need to submit a document for pipeline processing go through
+:func:`enqueue`. The caller provides a ``doc_id`` and a ``library_root``; the
+facade loads the document's registry row to resolve the source file path,
+creates a ``jobs`` row (via the infra job DAO), and wakes the per-library
+worker.
 
-Use-case orchestration lives here (file resolution, worker wake-up,
-cancellation registry, stage validation, worker-status/SSE policy); the
-SQL primitives live in :mod:`mbforge.server.ingest.queue` and the worker
-loop in :mod:`mbforge.server.ingest.worker`.
+A live job (``pending``/``processing``/``finalizing``) is never replaced
+destructively: ``force=False`` returns it unchanged, ``force=True`` cancels it
+before creating the next job. Retrying a failed/cancelled job creates a new
+job whose ``start_stage`` resumes at the failed stage, leaving prior artifacts
+intact.
+
+Use-case orchestration lives here; SQL primitives live in
+:mod:`mbforge.server.ingest.queue` and the worker loop in
+:mod:`mbforge.server.ingest.worker`.
 """
 
 from __future__ import annotations
@@ -20,24 +25,24 @@ import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import Any
 
 from mbforge.foundation.errors import NotFoundError, ValidationError
 from mbforge.foundation.logger import get_logger
-from mbforge.foundation.queue_contract import INGEST_TERMINAL_STATUSES
+from mbforge.foundation.queue_contract import (
+    INGEST_TERMINAL_STATUSES,
+    PIPELINE_STAGES,
+    stage_suffix,
+)
 from mbforge.service.ports import get_runtime
 
 logger = get_logger("mbforge.service.use_cases.ingest")
 _enqueue_lock = threading.Lock()
 
-#: Default stage subset for import/re-ingest: the "into the library" boundary.
-#: Patent analysis is triggered on demand (per document or in batch) with
-#: :func:`enqueue_patent_analysis`, so a default enqueue never runs it.
-EXTRACT_STAGES: tuple[str, ...] = ("extract", "markdown")
+#: Default stage suffix for import/re-ingest: the whole boundary.
+IMPORT_STAGES: tuple[str, ...] = ("extract", "markdown", "patent")
 
-#: Stage subset for a Patent-analysis run — Patent alone, a root node whose
-#: inputs are rebuilt from the SQL ``source_evidence`` rows Extract wrote.
+#: Stage suffix for re-deriving Patent facts alone.
 PATENT_STAGES: tuple[str, ...] = ("patent",)
 
 
@@ -49,42 +54,49 @@ def _worker() -> Any:
     return get_runtime().ingest_worker
 
 
-def _process() -> Any:
-    return get_runtime().process
-
-
 __all__ = [
-    "EXTRACT_STAGES",
+    "IMPORT_STAGES",
     "INGEST_TERMINAL_STATUSES",
     "PATENT_STAGES",
     "BatchActionResult",
+    "EnqueuedJob",
+    "active_job",
+    "active_job_id",
     "auto_enqueue_on_import",
     "cancel_batch",
-    "delete_task",
+    "current_job",
+    "current_job_id",
     "enqueue",
-    "enqueue_all_unresolved",
     "enqueue_patent_analysis",
     "fetch_doc_logs",
+    "fetch_doc_status",
     "fetch_logs_since",
-    "fetch_run_status",
+    "list_doc_tasks",
     "list_runs",
     "list_tasks",
     "queue_snapshot",
     "retry_batch",
-    "stream_run_events",
+    "stream_doc_events",
     "worker_status_payload",
 ]
 
 
 @dataclass(frozen=True)
+class EnqueuedJob:
+    """One document processing job queued or already live."""
+
+    doc_id: str
+    job_id: str
+
+
+@dataclass(frozen=True)
 class BatchActionResult:
-    """Outcome of a batch queue mutation (cancel/retry/delete/cleanup)."""
+    """Outcome of a batch job mutation (cancel/retry/delete/cleanup)."""
 
     updated: int = 0
     skipped: int = 0
     error: str | None = None
-    #: Runs created by an enqueue operation, in input order.
-    run_ids: list[str] = field(default_factory=list)
+    jobs: list[EnqueuedJob] = field(default_factory=list)
 
 
 async def enqueue(
@@ -93,55 +105,41 @@ async def enqueue(
     *,
     stages: Sequence[str] | None = None,
     force: bool = False,
-) -> str:
+) -> EnqueuedJob:
     """Enqueue a registered document for pipeline processing.
 
-    Reads the document's registry row to resolve the source file path, inserts
-    a ``pending`` row into ``ingest_queue``, and ensures the queue worker
-    is running for *library_root*.
-
-    *stages* selects which pipeline stages this run schedules; it defaults to
-    :data:`EXTRACT_STAGES` (Extract + Markdown), so import/re-ingest never runs
-    Patent analysis — that is scheduled explicitly by
-    :func:`enqueue_patent_analysis`. Every name must be a registered stage.
-
-    An in-flight run (``pending``/``processing``/``blocked`` node) is never
-    superseded destructively: with ``force=False`` the existing ``run_id`` is
-    returned unchanged (idempotent re-enqueue), and with ``force=True`` the
-    in-flight run is cancelled before the new one is created.
-
-    Returns the run id (new, or the reused in-flight one).
+    *stages* must be a contiguous suffix of ``extract -> markdown -> patent``;
+    it defaults to :data:`IMPORT_STAGES`. A Patent-only run uses
+    :func:`enqueue_patent_analysis`.
 
     Raises:
-        ValidationError: if *doc_id* or *library_root* is empty, or a stage
-            name is not registered.
-        NotFoundError: if *doc_id* is not registered or the source file
-            cannot be found on disk.
+        ValidationError: for empty ids, an unknown/non-contiguous stage
+            selection.
+        NotFoundError: when the document or its source file is missing.
     """
     if not doc_id:
         raise ValidationError("doc_id is required")
     if not library_root:
         raise ValidationError("library_root is required")
 
-    selected = tuple(stages) if stages is not None else EXTRACT_STAGES
+    selected = tuple(stages) if stages is not None else IMPORT_STAGES
     if not selected:
         raise ValidationError("stages must not be empty")
-    from mbforge.service.ports import get_pipeline_runtime
-
-    known = get_pipeline_runtime().stage_dependencies()
-    unknown = [stage for stage in selected if stage not in known]
-    if unknown:
-        raise ValidationError(f"Unknown pipeline stage(s): {', '.join(unknown)}")
+    try:
+        suffix = stage_suffix(selected[0])
+    except ValueError as exc:
+        raise ValidationError(str(exc)) from exc
+    if suffix != selected:
+        raise ValidationError(
+            "stages must be a contiguous suffix of extract, markdown, patent"
+        )
 
     from mbforge.service.use_cases.documents.library import LibraryStore
 
     store = LibraryStore.get(library_root)
     doc = await asyncio.to_thread(store.load_document, doc_id)
     if doc is None:
-        raise NotFoundError(
-            "Document not found",
-            detail=f"doc_id={doc_id}",
-        )
+        raise NotFoundError("Document not found", detail=f"doc_id={doc_id}")
 
     file_path = await asyncio.to_thread(store.resolve_file, doc_id)
     if not file_path:
@@ -150,36 +148,44 @@ async def enqueue(
             detail=f"doc_id={doc_id}",
         )
 
-    from mbforge.service.pipeline.run.ids import mint_run_id
-
-    def _register() -> str:
-        # Registration is short; serialize API enqueues before checking active
-        # runs so two callers cannot create competing document writers.
+    def _register() -> EnqueuedJob:
         with _enqueue_lock:
-            active = _queue().active_run_id(library_root, doc_id)
+            active = _queue().active_job(library_root, doc_id)
             if active is not None:
                 if not force:
-                    return active
+                    return EnqueuedJob(doc_id=doc_id, job_id=str(active["id"]))
                 _queue().cancel_doc(library_root, doc_id)
-            existing = set(_queue().run_ids_for_doc(library_root, doc_id))
-            run_id = mint_run_id(library_root, doc_id, extra_used=existing)
-            _queue().insert_dag(
+            _clear_staging(library_root, doc_id)
+            job_id = _queue().create_job(
                 library_root,
                 file_path=file_path,
                 doc_id=doc_id,
-                run_id=run_id,
-                stages=selected,
+                start_stage=selected[0],
             )
-            return run_id
+            return EnqueuedJob(doc_id=doc_id, job_id=job_id)
 
-    run_id = await asyncio.to_thread(_register)
+    enqueued = await asyncio.to_thread(_register)
     ensure_worker(library_root)
-    logger.info("Enqueued doc %s as run %s (stages=%s)", doc_id, run_id, selected)
-    return run_id
+    logger.info(
+        "Enqueued doc %s job %s (stages=%s)",
+        doc_id,
+        enqueued.job_id,
+        selected,
+    )
+    return enqueued
+
+
+def _clear_staging(library_root: str, doc_id: str) -> None:
+    """Discard a previous generation's staging directory."""
+    from mbforge.service.pipeline.artifacts.staging import (
+        cleanup_staging,
+        staging_dir,
+    )
+
+    cleanup_staging(staging_dir(library_root, doc_id), library_root, doc_id)
 
 
 def _auto_enqueue_enabled() -> bool:
-    """Read the import setting; unreadable settings must not block an import."""
     from mbforge.foundation import config as app_config
 
     try:
@@ -189,14 +195,8 @@ def _auto_enqueue_enabled() -> bool:
         return True
 
 
-async def auto_enqueue_on_import(library_root: str, doc_id: str) -> str | None:
-    """Queue a freshly imported document, honoring the import setting.
-
-    Returns the new ``run_id``, or ``None`` when auto-enqueue is disabled or
-    the enqueue itself failed. A failed enqueue never fails the import: the
-    bytes are already stored and registered, so the document stays ``pending``
-    and can be queued later.
-    """
+async def auto_enqueue_on_import(library_root: str, doc_id: str) -> EnqueuedJob | None:
+    """Queue a freshly imported document, honoring the import setting."""
     if not _auto_enqueue_enabled():
         return None
     try:
@@ -209,15 +209,7 @@ async def auto_enqueue_on_import(library_root: str, doc_id: str) -> str | None:
 async def enqueue_patent_analysis(
     library_root: str, doc_ids: Sequence[str]
 ) -> BatchActionResult:
-    """Queue a Patent-only analysis run for each eligible document.
-
-    A document is eligible when it is registered and has at least one
-    ``source_evidence`` row (i.e. Extract already ran); others are skipped
-    without failing the batch. A document with an in-flight run is also skipped
-    — two concurrent runs on one document would race on its evidence and crops.
-    Each eligible document gets its own run so the queue worker analyzes them as
-    independent tasks.
-    """
+    """Queue a Patent-only job for each eligible document."""
     if not library_root:
         raise ValidationError("library_root is required")
     ids = [doc_id for doc_id in dict.fromkeys(doc_ids) if doc_id]
@@ -230,7 +222,7 @@ async def enqueue_patent_analysis(
     store = LibraryStore.get(library_root)
     enqueued = 0
     skipped = 0
-    run_ids: list[str] = []
+    jobs: list[EnqueuedJob] = []
     for doc_id in ids:
         doc = await asyncio.to_thread(store.load_document, doc_id)
         if doc is None:
@@ -241,90 +233,31 @@ async def enqueue_patent_analysis(
             logger.info("Patent analysis skipped: no source evidence for %s", doc_id)
             skipped += 1
             continue
-        if await asyncio.to_thread(_queue().active_run_id, library_root, doc_id):
-            logger.info("Patent analysis deferred: run in flight for %s", doc_id)
+        if await asyncio.to_thread(_queue().active_job, library_root, doc_id):
+            logger.info("Patent analysis deferred: job in flight for %s", doc_id)
             skipped += 1
             continue
-        run_ids.append(await enqueue(library_root, doc_id, stages=PATENT_STAGES))
+        jobs.append(await enqueue(library_root, doc_id, stages=PATENT_STAGES))
         enqueued += 1
-    return BatchActionResult(updated=enqueued, skipped=skipped, run_ids=run_ids)
-
-
-async def enqueue_all_unresolved(library_root: str) -> int:
-    """扫描项目中所有未处理的 PDF 并入队，返回入队数量.
-
-    File scanning and SQLite queue reads/writes run in the shared thread pool
-    so they do not block the event loop. The queue worker claims and runs the
-    new rows.
-    """
-    from mbforge.foundation.file_scanner import scan_library_files
-    from mbforge.foundation.layout import LibraryLayout
-    from mbforge.service.pipeline.run.ids import mint_run_id
-
-    layout = LibraryLayout(library_root)
-    files = await asyncio.to_thread(scan_library_files, library_root)
-    pdf_files = [f for f in files if f.lower().endswith(".pdf")]
-
-    def _enqueue_all() -> int:
-        count = 0
-        for rel_path in pdf_files:
-            full_path = str(layout.resolve_relative_path(rel_path))
-            doc_id = Path(full_path).stem
-            if _queue().doc_queued(library_root, doc_id):
-                continue
-            run_id = mint_run_id(library_root, doc_id)
-            _queue().insert_dag(
-                library_root,
-                file_path=full_path,
-                doc_id=doc_id,
-                run_id=run_id,
-                stages=EXTRACT_STAGES,
-            )
-            count += 1
-        return count
-
-    enqueued = await asyncio.to_thread(_enqueue_all)
-    if enqueued:
-        ensure_worker(library_root)
-    return enqueued
+    return BatchActionResult(updated=enqueued, skipped=skipped, jobs=jobs)
 
 
 def ensure_worker(library_root: str) -> None:
-    """Wake the per-library queue worker (best-effort)."""
     _worker().ensure_queue_worker(library_root)
 
 
 async def list_tasks(library_root: str) -> list[dict]:
-    """Return all ``ingest_queue`` rows, newest first."""
-    from mbforge.service.pipeline.artifacts.staging import staging_dir
-    from mbforge.service.pipeline.run.checkpoint import load_run_checkpoint
-
-    def _list_with_stage_statuses() -> list[dict]:
-        tasks = _queue().list_tasks(library_root)
-        for task in tasks:
-            doc_id = task.get("doc_id")
-            checkpoint = (
-                load_run_checkpoint(staging_dir(library_root, doc_id))
-                if doc_id
-                else None
-            )
-            task["stage_statuses"] = (
-                {
-                    name: stage["status"]
-                    for name, stage in checkpoint.get("stages", {}).items()
-                    if isinstance(stage, dict) and "status" in stage
-                }
-                if checkpoint is not None
-                else {}
-            )
-        return tasks
-
-    return await asyncio.to_thread(_list_with_stage_statuses)
+    """Return the current job row for every document, newest first."""
+    return await asyncio.to_thread(_queue().list_tasks, library_root)
 
 
-async def list_run_tasks(library_root: str, run_id: str) -> list[dict]:
-    """Return one run's ``ingest_queue`` rows without loading every task."""
-    return await asyncio.to_thread(_queue().list_run_tasks, library_root, run_id)
+async def list_doc_tasks(
+    library_root: str, doc_id: str, job_id: str | None = None
+) -> list[dict]:
+    """Return one document job (current by default)."""
+    return await asyncio.to_thread(
+        _queue().list_doc_tasks, library_root, doc_id, job_id
+    )
 
 
 async def list_runs(
@@ -334,11 +267,6 @@ async def list_runs(
     active_only: bool = True,
     limit: int = 20,
 ) -> list[dict]:
-    """Return runs grouped from their queue nodes, newest first.
-
-    ``active_only`` keeps runs that have not reached a terminal outcome, so an
-    agent can answer "what is running" without loading the whole history.
-    """
     return await asyncio.to_thread(
         _queue().list_runs,
         library_root,
@@ -349,153 +277,127 @@ async def list_runs(
 
 
 def queue_snapshot(library_root: str) -> dict:
-    """Return total + per-status counts for ``ingest_queue`` (blocking)."""
     return _queue().queue_snapshot(library_root)
 
 
-def fetch_run_status(library_root: str, run_id: str) -> str | None:
-    """Return the run's aggregated queue status (or None when absent)."""
-    return _queue().fetch_run_status(library_root, run_id)
+def current_job_id(library_root: str, doc_id: str) -> str | None:
+    return _queue().current_job_id(library_root, doc_id)
 
 
-def fetch_logs_since(library_root: str, run_id: str, last_seen_id: int) -> list:
-    """Fetch ingest log rows for a run newer than ``last_seen_id`` (blocking)."""
-    return _queue().fetch_logs_since(library_root, run_id, last_seen_id)
+def active_job_id(library_root: str, doc_id: str) -> str | None:
+    return _queue().active_job_id(library_root, doc_id)
+
+
+def active_job(library_root: str, doc_id: str) -> dict[str, Any] | None:
+    return _queue().active_job(library_root, doc_id)
+
+
+def current_job(library_root: str, doc_id: str) -> dict[str, Any] | None:
+    return _queue().current_job(library_root, doc_id)
+
+
+def fetch_doc_status(
+    library_root: str, doc_id: str, job_id: str | None = None
+) -> str | None:
+    return _queue().fetch_doc_status(library_root, doc_id, job_id)
+
+
+def fetch_logs_since(library_root: str, job_id: str, last_seen_id: int) -> list:
+    return _queue().fetch_logs_since(library_root, job_id, last_seen_id)
 
 
 async def fetch_doc_logs(library_root: str, doc_id: str, limit: int) -> list[dict]:
-    """Return recent ingest log rows for a document, chronological order."""
     return await asyncio.to_thread(_queue().fetch_doc_logs, library_root, doc_id, limit)
 
 
-async def cancel_batch(library_root: str, run_ids: list[str]) -> BatchActionResult:
-    """Cancel the runs owning *run_ids* and release their cancellation marks.
-
-    A queue node belongs to a document run, so cancelling cancels the whole
-    run's remaining nodes rather than a single stage.
-    """
+async def cancel_batch(library_root: str, doc_ids: list[str]) -> BatchActionResult:
+    """Cancel the active job of each document and stop its running thread."""
     from mbforge.service.pipeline.runner import cancel_task, release_task
 
-    def _cancel() -> int:
-        total = 0
-        for doc_id in _queue().doc_ids_for_runs(library_root, run_ids):
-            total += _queue().cancel_doc(library_root, doc_id)
-        return total
-
-    updated = await asyncio.to_thread(_cancel) if run_ids else 0
-    # Signal the worker to abort any active node of these runs. Node ids
-    # (not run ids) drive the in-process cancellation registry, so resolve
-    # the runs' node ids here.
-    node_ids = _queue().node_ids_for_runs(library_root, run_ids)
-    for node_id in node_ids:
-        cancel_task(node_id)
-        if not _worker().is_task_active(node_id):
-            release_task(node_id)
-    return BatchActionResult(updated=updated, skipped=max(0, len(run_ids) - updated))
+    job_ids: list[str] = []
+    for doc_id in doc_ids:
+        job = _queue().active_job(library_root, doc_id)
+        if job is None:
+            continue
+        if _queue().cancel_doc(library_root, doc_id):
+            job_ids.append(str(job["id"]))
+    inference = getattr(get_runtime(), "inference", None)
+    for job_id in job_ids:
+        if inference is not None and hasattr(inference, "cancel_job"):
+            inference.cancel_job(job_id)
+        cancel_task(job_id)
+        if not _worker().is_task_active(job_id):
+            release_task(job_id)
+    return BatchActionResult(
+        updated=len(job_ids),
+        skipped=max(0, len(doc_ids) - len(job_ids)),
+    )
 
 
 async def retry_batch(
     library_root: str,
-    run_ids: list[str],
+    doc_ids: list[str],
     resume_from_stage: str | None = None,
 ) -> BatchActionResult:
-    """Re-open nodes for retry and relaunch the worker.
+    """Create a new job for each failed/cancelled document.
 
-    A normal retry re-opens failed/cancelled nodes of the given runs (and
-    re-blocks their dependents).  When *resume_from_stage* names a stage,
-    the corresponding node of each run's document is reopened even if it
-    already succeeded — the queue UI's "rerun from stage" operation. Active
-    or claimed nodes are never relaunched.
+    *resume_from_stage* reopens that stage even when the previous job already
+    succeeded; otherwise a retry starts at the stage where the job stopped.
     """
-    from mbforge.service.pipeline.run import checkpoint as stage_checkpoint
     from mbforge.service.pipeline.runner import release_task
 
-    if (
-        resume_from_stage is not None
-        and resume_from_stage not in stage_checkpoint.STAGE_ORDER
-    ):
+    if resume_from_stage is not None and resume_from_stage not in PIPELINE_STAGES:
         return BatchActionResult(
             updated=0,
-            skipped=len(run_ids),
+            skipped=len(doc_ids),
             error=(
                 f"Invalid resume_from_stage='{resume_from_stage}'. "
-                f"Must be one of {stage_checkpoint.STAGE_ORDER}"
+                f"Must be one of {PIPELINE_STAGES}"
             ),
         )
 
-    node_ids = _queue().node_ids_for_runs(library_root, run_ids)
-    retryable_ids = [
-        node_id for node_id in node_ids if not _worker().is_task_active(node_id)
-    ]
+    def _retry() -> list[EnqueuedJob]:
+        created: list[EnqueuedJob] = []
+        with _enqueue_lock:
+            for doc_id in doc_ids:
+                if _queue().active_job(library_root, doc_id) is not None:
+                    continue
+                previous = _queue().current_job(library_root, doc_id)
+                if previous is None:
+                    continue
+                if _worker().is_task_active(str(previous.get("id") or "")):
+                    continue
+                status = str(previous.get("status") or "")
+                if resume_from_stage is None and status not in (
+                    "failed",
+                    "cancelled",
+                ):
+                    continue
+                start = resume_from_stage or str(
+                    previous.get("stage") or PIPELINE_STAGES[0]
+                )
+                if start not in PIPELINE_STAGES:
+                    start = PIPELINE_STAGES[0]
+                job_id = _queue().create_job(
+                    library_root,
+                    file_path=str(previous.get("file_path") or ""),
+                    doc_id=doc_id,
+                    start_stage=start,
+                )
+                created.append(EnqueuedJob(doc_id=doc_id, job_id=job_id))
+        return created
 
-    def _retry() -> int:
-        if resume_from_stage is None:
-            targets = retryable_ids
-            allow_done = False
-        else:
-            rows = _queue().list_tasks(library_root)
-            doc_ids = set(_queue().doc_ids_for_runs(library_root, run_ids))
-            targets = [
-                row["id"]
-                for row in rows
-                if row.get("doc_id") in doc_ids
-                and row.get("stage") == resume_from_stage
-            ]
-            allow_done = True
-        return sum(
-            1
-            for node_id in targets
-            if _queue().reset_node(library_root, node_id, allow_done=allow_done)
-        )
-
-    updated = await asyncio.to_thread(_retry) if retryable_ids else 0
-    if updated:
-        for node_id in node_ids:
-            # Clear any stale cancellation mark before relaunching.
-            release_task(node_id)
+    jobs = await asyncio.to_thread(_retry) if doc_ids else []
+    if jobs:
+        for job in jobs:
+            release_task(job.job_id)
         ensure_worker(library_root)
-    return BatchActionResult(updated=updated, skipped=max(0, len(run_ids) - updated))
-
-
-async def delete_task(library_root: str, run_id: str) -> int:
-    """Delete a run's queue nodes and discard its pipeline results.
-
-    The original PDF and the ``documents`` row are kept: the run's processed
-    outputs (Markdown, report, pages, crops, artifacts, molecule data) are
-    cleared and the document returns to ``pending`` so it shows as "待处理" in
-    the workspace. Only deleting the document itself removes the PDF. Returns
-    the number of queue rows deleted.
-    """
-    doc_ids = await asyncio.to_thread(_queue().doc_ids_for_runs, library_root, [run_id])
-    deleted = await asyncio.to_thread(_queue().delete_run, library_root, run_id)
-    if doc_ids:
-        await asyncio.to_thread(_discard_pipeline_results, library_root, doc_ids)
-    return deleted
-
-
-def _discard_pipeline_results(library_root: str, doc_ids: list[str]) -> None:
-    """Clear processed outputs for *doc_ids*, restoring the imported state."""
-    from mbforge.service.use_cases.documents.library import LibraryStore
-
-    store = LibraryStore.get(library_root)
-    for doc_id in doc_ids:
-        try:
-            store.clear_pipeline_data(doc_id, backup=False)
-        except Exception as exc:  # noqa: BLE001 — a missing doc must not fail the delete
-            logger.warning("Failed to clear pipeline data for %s: %s", doc_id, exc)
-
-
-# ---------------------------------------------------------------------------
-# Worker status / SSE event stream exposed by the pipeline use case.
-# ---------------------------------------------------------------------------
+    return BatchActionResult(
+        updated=len(jobs), skipped=max(0, len(doc_ids) - len(jobs)), jobs=jobs
+    )
 
 
 def _model_gate_payload() -> dict[str, Any] | None:
-    """Return the model gate verdict, or ``None`` when it cannot be probed.
-
-    Best-effort: a broken probe must not take the status endpoint down, and
-    the frontend treats a missing key as "no banner".
-    """
     from mbforge.service.use_cases.pipeline.model_gate import evaluate_model_gate
 
     try:
@@ -506,14 +408,7 @@ def _model_gate_payload() -> dict[str, Any] | None:
 
 
 async def worker_status_payload(raw_library_root: str | None) -> dict[str, Any]:
-    """Return the library queue worker's real status payload.
-
-    Provides real queue health instead of the historical liveness fiction:
-    whether a worker task is registered for the root, whether the library
-    lock is held, and the current queue snapshot (active / backlog / total).
-    The ``status`` / ``ts`` keys are kept for wire compatibility with the
-    frontend.  ``model_gate`` reports why claiming is paused, if it is.
-    """
+    """Return the library worker's real status payload."""
     from mbforge.foundation.layout import LibraryLayout, resolve_library_root
 
     ts = int(time.time())
@@ -530,7 +425,7 @@ async def worker_status_payload(raw_library_root: str | None) -> dict[str, Any]:
     }
     try:
         root_str = str(resolve_library_root(raw_library_root or None))
-    except Exception:
+    except Exception:  # noqa: BLE001 - offline status when the library root is unresolvable
         return offline
 
     if not LibraryLayout(root_str).database_path.is_file():
@@ -541,37 +436,6 @@ async def worker_status_payload(raw_library_root: str | None) -> dict[str, Any]:
     snapshot = await asyncio.to_thread(queue_snapshot, root_str)
     by_status = snapshot["by_status"]
 
-    # Extended fields: lock holder info and orphan list
-    lock_holder_info = None
-    holder = _process().read_lock_holder(root_str)
-    if holder is not None:
-        lock_holder_info = {
-            "pid": holder.pid,
-            "host": holder.host,
-            "role": holder.role,
-            "legacy": holder.legacy,
-        }
-
-    orphans = []
-    try:
-        for o in _process().find_orphans(root_str, None):
-            orphans.append(
-                {
-                    "pid": o.pid,
-                    "confidence": o.confidence,
-                    "blocking": o.blocking,
-                    "reason": o.reason,
-                }
-            )
-    except Exception:
-        pass  # Best-effort; don't fail status endpoint
-
-    registry = _process().ProcessRegistry.get(root_str)
-    registered = [
-        {"pid": r.pid, "role": r.role, "heartbeat_at": r.heartbeat_at}
-        for r in registry.all_identities()
-    ]
-
     return {
         "status": "online" if _worker().has_worker(root_str) else "offline",
         "ts": ts,
@@ -581,20 +445,12 @@ async def worker_status_payload(raw_library_root: str | None) -> dict[str, Any]:
         "backlog": by_status.get("pending", 0),
         "total": snapshot["total"],
         "by_status": by_status,
-        "lock_holder": lock_holder_info,
-        "orphans": orphans,
-        "registered_processes": registered,
         "model_gate": model_gate,
     }
 
 
 async def worker_health_payload(raw_library_root: str | None) -> dict[str, Any]:
-    """Return the agent-facing queue health: worker, counts and model gate.
-
-    Unlike :func:`worker_status_payload`, this omits process-registry and
-    orphan detail the agent cannot act on, and it is cheap enough to call
-    on demand when a run looks stuck in ``pending``.
-    """
+    """Return the agent-facing worker/queue health."""
     from mbforge.foundation.layout import LibraryLayout, resolve_library_root
 
     root_str = str(resolve_library_root(raw_library_root or None))
@@ -618,20 +474,19 @@ async def worker_health_payload(raw_library_root: str | None) -> dict[str, Any]:
     return payload
 
 
-async def stream_run_events(
+async def stream_doc_events(
     library_root: str,
-    run_id: str,
+    doc_id: str,
+    job_id: str | None,
     *,
     is_disconnected: Callable[[], Awaitable[bool]],
 ) -> AsyncIterator[dict[str, str]]:
-    """Yield SSE frames for one pipeline run's ingest logs.
-
-    Reads from the ``ingest_logs`` table and yields one frame per log row.
-    The stream ends when the task is no longer active and no new rows have
-    appeared for a short grace period, or when the queue row reports a
-    terminal status.
-    """
+    """Yield SSE frames for one job's logs until it is terminal and quiet."""
     root_str = library_root
+    if job_id is None:
+        job_id = await asyncio.to_thread(current_job_id, root_str, doc_id)
+    if job_id is None:
+        return
     last_seen_id = 0
     empty_iterations = 0
     while True:
@@ -640,13 +495,15 @@ async def stream_run_events(
 
         try:
             rows = await asyncio.to_thread(
-                fetch_logs_since,
-                root_str,
-                run_id,
-                last_seen_id,
+                fetch_logs_since, root_str, job_id, last_seen_id
             )
-        except Exception as exc:
-            logger.warning("Failed to read ingest logs for %s: %s", run_id, exc)
+        except Exception as exc:  # noqa: BLE001 - log read failure degrades to empty rows
+            logger.warning(
+                "Failed to read job logs for %s job %s: %s",
+                doc_id,
+                job_id,
+                exc,
+            )
             rows = []
 
         if rows:
@@ -662,18 +519,14 @@ async def stream_run_events(
                 if row["data"]:
                     try:
                         payload["data"] = json.loads(row["data"])
-                    except Exception:
+                    except Exception:  # noqa: BLE001 - malformed log payload falls back
                         payload["data"] = row["data"]
                 yield {"event": row["level"], "data": json.dumps(payload)}
         else:
-            status = await asyncio.to_thread(fetch_run_status, root_str, run_id)
+            status = await asyncio.to_thread(fetch_doc_status, root_str, doc_id, job_id)
             if status in INGEST_TERMINAL_STATUSES:
-                # DB terminal state is authoritative: close promptly even
-                # after a process restart wiped in-memory task state.
                 break
             empty_iterations += 1
-            if not _worker().is_run_active(run_id) and empty_iterations > 5:
-                # No runner is (or will be) emitting rows for this task:
-                # it is queued but unclaimed, orphaned, or its worker died.
+            if not _worker().is_job_active(job_id) and empty_iterations > 5:
                 break
             await asyncio.sleep(1)

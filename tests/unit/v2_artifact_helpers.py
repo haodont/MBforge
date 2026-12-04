@@ -14,62 +14,14 @@ from typing import Any
 from mbforge.db.source_evidence import persist_source_evidence
 from mbforge.domain.molecule import Molecule
 from mbforge.domain.types import ExtractionResult
-from mbforge.service.pipeline.artifacts import mint_evidence
+from mbforge.service.pipeline.artifacts.evidence_join import mint_evidence
 from mbforge.service.pipeline.artifacts.evidence_models import PageFrame
 from mbforge.service.pipeline.extract.text import ExtractedDocument, PageContent
-
-#: ``block_type`` → the layout label the evidence mint registers for it.
-_BLOCK_KIND = {0: "text", 1: "figcx", 2: "tab"}
-_BLOCK_REGION_TYPE = {0: "text", 1: "image", 2: "table"}
-
-
-def _synthesize_regions(extracted: ExtractedDocument) -> None:
-    """Give a page typed regions when it only carries the legacy span views.
-
-    The layout producer derives ``text_spans``/``figure_bboxes`` from its typed
-    regions; tests that hand-build the legacy views get regions synthesized here
-    so ``mint_evidence`` — which reads the regions — sees the same layout.
-    """
-    for page in extracted.pages:
-        if page.regions:
-            continue
-        textual: list[dict[str, Any]] = []
-        images: list[dict[str, Any]] = []
-        for order, span in enumerate(page.text_spans):
-            region = {
-                "region_id": f"r{order}",
-                "kind": _BLOCK_KIND.get(span.block_type, "text"),
-                "type": _BLOCK_REGION_TYPE.get(span.block_type, "text"),
-                "bbox": list(span.bbox),
-                "reading_order": order,
-                "text": span.text,
-            }
-            # An image span and a figure bbox are both pictures; the legacy
-            # views do not carry a column-aware order, so read them top-to-bottom
-            # and keep the textual spans in their own order.
-            (images if span.block_type == 1 else textual).append(region)
-        for offset, bbox in enumerate(page.figure_bboxes):
-            images.append(
-                {
-                    "region_id": f"f{offset}",
-                    "kind": "figcx",
-                    "type": "image",
-                    "bbox": list(bbox),
-                    "reading_order": 0,
-                    "text": "",
-                }
-            )
-        images.sort(key=lambda item: (-item["bbox"][3], item["bbox"][0]))
-        regions = textual + images
-        for order, region in enumerate(regions):
-            region["reading_order"] = order
-        page.regions = regions
 
 
 def publish_v2_run(
     library_root: str | Path,
     doc_id: str,
-    run_id: str,
     extracted: ExtractedDocument,
     candidates: list[Molecule],
     molecule_stats: dict[str, Any] | None = None,
@@ -125,7 +77,6 @@ def publish_v2_run(
             ],
             page_count=max(extracted.page_count, max(page_numbers)),
         )
-    _synthesize_regions(extracted)
     frames = [
         PageFrame(page=page, width=width, height=height)
         for page in sorted(page_numbers)

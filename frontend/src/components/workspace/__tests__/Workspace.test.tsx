@@ -1,7 +1,9 @@
 /**
  * Covers `Workspace` (../Workspace): the document-query surface (loading /
  * empty / processing / error), the document list with summary metrics and
- * tab-opening, plus the destructive document action.
+ * tab-opening, the PDF import button (pick a file -> multipart import ->
+ * refresh + toast), and the one destructive action — delete behind a
+ * confirmation that closes the document's tab and refreshes the list.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { fireEvent, render, screen } from '@testing-library/react'
@@ -9,9 +11,17 @@ import { fireEvent, render, screen } from '@testing-library/react'
 // Mock hooks before any imports that use them.
 vi.mock('@/api/query/hooks', () => ({
   useDocuments: vi.fn(),
-  useImportDocument: vi.fn(),
-  useDeleteDocuments: vi.fn(),
   useIngestQueue: vi.fn(),
+}))
+
+vi.mock('@/api/http/library', () => ({
+  deleteDocuments: vi.fn(),
+  importDocument: vi.fn(),
+}))
+
+vi.mock('@/components/ui/Toast', () => ({
+  showToast: vi.fn(),
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn(), fatal: vi.fn() },
 }))
 
 vi.mock('@/context/AppContext', () => ({
@@ -34,11 +44,13 @@ vi.mock('react-i18next', () => ({
   }),
 }))
 
-import { useDocuments, useImportDocument, useDeleteDocuments } from '@/api/query/hooks'
-import { useIngestQueue } from '@/api/query/hooks'
+import { useDocuments, useIngestQueue } from '@/api/query/hooks'
+import { deleteDocuments, importDocument } from '@/api/http/library'
+import { toast } from '@/components/ui/Toast'
 import { useAppContext } from '@/context/AppContext'
-import { QueryClientProvider } from '@tanstack/react-query'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createQueryClient } from '@/api/query/client'
+import { queryKeys } from '@/api/query/keys'
 import Workspace from '../Workspace'
 
 function mockAppContext(overrides?: Record<string, unknown>) {
@@ -51,19 +63,12 @@ function mockAppContext(overrides?: Record<string, unknown>) {
 
 function mockDocuments(docs: { doc_id: string; title: string; status: string }[]) {
   vi.mocked(useDocuments).mockReturnValue({
-    data: { documents: docs.map(d => ({ ...d, file_name: `${d.doc_id}.pdf`, page_count: 3, created_at: '2026-01-01' })) },
+    data: { documents: docs.map(d => ({ ...d, file_name: `${d.doc_id}.pdf`, page_count: 3, created_at: '2026-01-01', language: 'en', has_text_layer: false, family_of: '', family_keys: '' })) },
     isLoading: false,
     isError: false,
     error: null,
     dataUpdatedAt: Date.now(),
   } as unknown as ReturnType<typeof useDocuments>)
-}
-
-function mockDeleteDocuments() {
-  vi.mocked(useDeleteDocuments).mockReturnValue({
-    mutateAsync: vi.fn(),
-    isPending: false,
-  } as unknown as ReturnType<typeof useDeleteDocuments>)
 }
 
 function mockIngestQueue(data: { id: string; doc_id: string; status: string }[]) {
@@ -92,11 +97,7 @@ describe('Workspace', () => {
       isError: false,
       error: null,
     } as unknown as ReturnType<typeof useDocuments>)
-    vi.mocked(useImportDocument).mockReturnValue({
-      mutateAsync: vi.fn(),
-    } as unknown as ReturnType<typeof useImportDocument>)
     mockIngestQueue([])
-    mockDeleteDocuments()
   })
 
   it('renders each document-query state: loading, empty, processing and error', () => {
@@ -105,17 +106,17 @@ describe('Workspace', () => {
     expect(screen.getByTestId('workspace-skeleton')).toHaveAttribute('aria-busy', 'true')
     loading.unmount()
 
-    // Empty library: prompt plus the import affordances.
+    // Empty library: the prompt and the import affordance.
     mockDocuments([])
     const empty = renderWorkspace()
-    // i18n t() returns key "library.noDocuments" in test.
     expect(screen.getByText('library.noDocuments')).toBeInTheDocument()
-    expect(screen.getAllByText('library.importPdf').length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText('library.emptyImportHint')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'workspace.import' })).toBeInTheDocument()
     empty.unmount()
 
-    // Empty while imports are still running: imported documents are hidden
+    // Empty while runs are still in flight: imported documents are hidden
     // until their run ends, so the workspace must not look like the import
-    // was lost, and the drop zone is replaced by the explanation.
+    // was lost.
     mockDocuments([])
     mockIngestQueue([
       { id: 't1', doc_id: 'doc1', status: 'processing' },
@@ -181,24 +182,72 @@ describe('Workspace', () => {
     expect(openTab).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'pdf', title: 'Test Paper 2' }),
     )
+
+    // Opening a document must not also trigger its delete control.
+    expect(deleteDocuments).not.toHaveBeenCalled()
   })
 
-  it('deletes a document after confirmation without opening it', async () => {
-    const deleteDocuments = vi.fn().mockResolvedValue({ success: true })
-    vi.mocked(useDeleteDocuments).mockReturnValue({
-      mutateAsync: deleteDocuments,
-      isPending: false,
-    } as unknown as ReturnType<typeof useDeleteDocuments>)
-    mockDocuments([{ doc_id: 'doc1', title: 'Deletable Doc', status: 'pending' }])
+  it('imports the chosen PDF and refreshes both the list and the queue', async () => {
+    mockDocuments([])
+    vi.mocked(importDocument).mockResolvedValue({
+      doc_id: 'doc9',
+      title: 'paper',
+      file_name: 'paper.pdf',
+      status: 'pending',
+      job_id: 'job-9',
+    })
     renderWorkspace()
 
-    screen.getByRole('button', { name: 'doc.actions' }).click()
-    const deleteButton = await screen.findByRole('menuitem', { name: 'doc.delete' })
-    deleteButton.click()
-    // ConfirmDialog confirm button carries the same label; pick the dialog's.
-    const confirm = await screen.findByRole('button', { name: 'doc.delete' })
-    confirm.click()
+    const input = screen.getByTestId('workspace-import-input')
+    const file = new File([new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])], 'paper.pdf', {
+      type: 'application/pdf',
+    })
+    fireEvent.change(input, { target: { files: [file] } })
 
-    expect(deleteDocuments).toHaveBeenCalledWith(['doc1'])
+    await vi.waitFor(() => expect(importDocument).toHaveBeenCalledWith(file, '/tmp/lib'))
+    await vi.waitFor(() => expect(toast.success).toHaveBeenCalled())
+
+    // A rejected upload is reported and leaves the picker usable.
+    vi.mocked(importDocument).mockRejectedValueOnce(new Error('file is not a PDF'))
+    fireEvent.change(input, { target: { files: [file] } })
+    await vi.waitFor(() => expect(toast.error).toHaveBeenCalledWith('file is not a PDF'))
+    expect(importDocument).toHaveBeenCalledTimes(2)
+  })
+
+  it('deletes only after confirmation, then refreshes every affected cache', async () => {
+    const closeTab = vi.fn()
+    mockAppContext({
+      closeTab,
+      openTabs: [{ id: 'tab-1', doc: { doc_id: 'doc1' } }],
+    })
+    mockDocuments([{ doc_id: 'doc1', title: 'Test Paper 1', status: 'ready' }])
+    vi.mocked(deleteDocuments).mockResolvedValue({ deleted: 1, doc_ids: ['doc1'] })
+    const invalidateSpy = vi.spyOn(QueryClient.prototype, 'invalidateQueries')
+    renderWorkspace()
+
+    // The affordance exists, and nothing is deleted until the person confirms.
+    fireEvent.click(screen.getByRole('button', { name: 'workspace.delete' }))
+    expect(deleteDocuments).not.toHaveBeenCalled()
+    expect(screen.getByText('workspace.deleteConfirm')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('workspace.deleteConfirm'))
+
+    await vi.waitFor(() => expect(deleteDocuments).toHaveBeenCalledWith(['doc1'], '/tmp/lib'))
+    // The document's tab would render artifacts that no longer exist.
+    expect(closeTab).toHaveBeenCalledWith('tab-1')
+    await vi.waitFor(() => expect(toast.success).toHaveBeenCalled())
+    // The dialog closes only after the removal succeeded.
+    expect(screen.queryByText('workspace.deleteConfirm')).toBeNull()
+
+    // Deleting drops derived molecules, readings and review items, so those
+    // caches must become stale alongside the document list and the queue.
+    const invalidatedKeys = invalidateSpy.mock.calls.map(([filters]) => filters?.queryKey)
+    expect(invalidatedKeys).toEqual(expect.arrayContaining([
+      queryKeys.documents.all,
+      queryKeys.ingest.all,
+      queryKeys.molecules.all,
+      queryKeys.review.all,
+    ]))
+    invalidateSpy.mockRestore()
   })
 })

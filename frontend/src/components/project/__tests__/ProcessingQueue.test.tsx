@@ -3,7 +3,6 @@ import { cleanup, render, screen, waitFor, act } from '@testing-library/react'
 
 vi.mock('@/api/query/hooks', () => ({
   useIngestQueue: vi.fn(),
-  useIngestStats: vi.fn(),
   useIngestLogs: vi.fn(),
   useWorkerStatus: vi.fn(),
 }))
@@ -34,18 +33,17 @@ vi.mock('react-i18next', () => ({
 
 import {
   useIngestQueue,
-  useIngestStats,
   useIngestLogs,
   useWorkerStatus,
 } from '@/api/query/hooks'
 import ProcessingQueue from '../ProcessingQueue'
 
-function mockQueue(tasks: { id: string; status: string; doc_id: string; run_id?: string }[]) {
+function mockQueue(tasks: { id: string; status: string; doc_id: string; job_id?: string }[]) {
   const now = Date.now()
   vi.mocked(useIngestQueue).mockReturnValue({
     data: tasks.map(t => ({
       id: t.id,
-      run_id: t.run_id ?? t.id,
+      job_id: t.job_id ?? 'job-1',
       doc_id: t.doc_id,
       file_path: `${t.doc_id}.pdf`,
       status: t.status,
@@ -64,11 +62,6 @@ function mockQueue(tasks: { id: string; status: string; doc_id: string; run_id?:
     error: null,
   } as unknown as ReturnType<typeof useIngestQueue>)
 
-  vi.mocked(useIngestStats).mockReturnValue({
-    data: { total: tasks.length, pending: 0, processing: 0, done: 0, failed: 0, cancelled: 0, avg_stage_durations_ms: [] },
-    isLoading: false,
-  } as unknown as ReturnType<typeof useIngestStats>)
-
   vi.mocked(useWorkerStatus).mockReturnValue({
     data: { status: 'online', ts: now },
   } as unknown as ReturnType<typeof useWorkerStatus>)
@@ -82,10 +75,6 @@ describe('ProcessingQueue', () => {
       isLoading: true,
       isError: false,
     } as unknown as ReturnType<typeof useIngestQueue>)
-    vi.mocked(useIngestStats).mockReturnValue({
-      data: null,
-      isLoading: true,
-    } as unknown as ReturnType<typeof useIngestStats>)
     vi.mocked(useWorkerStatus).mockReturnValue({
       data: undefined,
     } as unknown as ReturnType<typeof useWorkerStatus>)
@@ -95,7 +84,7 @@ describe('ProcessingQueue', () => {
   })
 
   it('walks the queue through loading, empty, populated and deduplicated states', () => {
-    // Loading: the default queue/stats mocks have no data yet.
+    // Loading: the default queue mock has no data yet.
     render(<ProcessingQueue />)
     expect(screen.getByText('Loading...')).toBeInTheDocument()
     cleanup()
@@ -155,7 +144,7 @@ describe('ProcessingQueue', () => {
           required: ['moldet', 'molparser'],
           missing: [
             { id: 'moldet', name: 'MolDetv2-FT', status: 'not_found', error: null },
-            { id: 'molparser', name: 'MolParser-Mobile', status: 'partial', error: null },
+            { id: 'molparser', name: 'MolParser-Mobile-V2', status: 'partial', error: null },
           ],
           reason: 'missing models: moldet (not_found)',
         },
@@ -165,7 +154,7 @@ describe('ProcessingQueue', () => {
     render(<ProcessingQueue />)
 
     expect(screen.getByText('queue.modelsBlockedTitle')).toBeInTheDocument()
-    expect(screen.getByText(/MolDetv2-FT, MolParser-Mobile/)).toBeInTheDocument()
+    expect(screen.getByText(/MolDetv2-FT, MolParser-Mobile-V2/)).toBeInTheDocument()
 
     cleanup()
 

@@ -106,76 +106,51 @@ def _name_source(result: ExtractionResult) -> str:
     return "page_text" if source in {"page_text", "repeated_print"} else "crop"
 
 
-def _append_detection_metadata(
-    properties: dict[str, Any], result: ExtractionResult
-) -> None:
-    """Preserve labels that may disambiguate Markush from concrete structures.
-
-    The canonical SMILES is not enough for this decision: a generic drawing
-    can be misread as a valid closed SMILES.  Keep the small textual signals
-    supplied by OCR/coreference extraction when equivalent SMILES are merged.
-
-    For ``formula_label`` and ``label`` keys we additionally run the raw
-    value through :func:`label_normalization.normalize_coref_label` and store
-    the canonical ``raw_coref_label`` / ``normalized_label`` / ``label_kind``
-    triple directly on ``properties``. Downstream persistence reads these
-    fields; the legacy ``formula_label`` / ``label`` keys are still written
-    for back-compat with readers that are keyed on them.
-    """
-    if result.name:
-        names: list[str] = properties.setdefault("detection_names", [])
-        if result.name not in names:
-            names.append(result.name)
-        # The designation each *drawing* carries. A patent prints a compound
-        # more than once, and one of those printings may be recognized
-        # differently, so the association has to count the printings that agree
-        # rather than read one merged label set.
-        claims: list[dict[str, Any]] = properties.setdefault(
-            "detection_designations", []
-        )
-        claims.append(
+def _append_name_metadata(properties: dict[str, Any], result: ExtractionResult) -> None:
+    names: list[str] = properties.setdefault("detection_names", [])
+    if result.name not in names:
+        names.append(result.name)
+    # The designation each *drawing* carries. A patent prints a compound
+    # more than once, and one of those printings may be recognized
+    # differently, so the association has to count the printings that agree
+    # rather than read one merged label set.
+    claims: list[dict[str, Any]] = properties.setdefault("detection_designations", [])
+    claims.append(
+        {
+            "name": result.name,
+            "page": result.page_idx,
+            "confidence": result.moldet_conf,
+            "source": _name_source(result),
+        }
+    )
+    # Track each distinct name with the highest detection confidence it
+    # was seen at, so :func:`select_molecule_name` can rank candidates
+    # deterministically instead of letting input order decide.
+    candidates: list[dict[str, Any]] = properties.setdefault("name_candidates", [])
+    for candidate in candidates:
+        if candidate["name"] == result.name:
+            candidate["confidence"] = max(candidate["confidence"], result.moldet_conf)
+            # A name the page's own text printed outranks the same name
+            # read off a crop window.
+            if candidate.get("source") != "page_text":
+                candidate["source"] = _name_source(result)
+            break
+    else:
+        candidates.append(
             {
                 "name": result.name,
-                "page": result.page_idx,
                 "confidence": result.moldet_conf,
                 "source": _name_source(result),
             }
         )
-        # Track each distinct name with the highest detection confidence it
-        # was seen at, so :func:`select_molecule_name` can rank candidates
-        # deterministically instead of letting input order decide.
-        candidates: list[dict[str, Any]] = properties.setdefault("name_candidates", [])
-        for candidate in candidates:
-            if candidate["name"] == result.name:
-                candidate["confidence"] = max(
-                    candidate["confidence"], result.moldet_conf
-                )
-                # A name the page's own text printed outranks the same name
-                # read off a crop window.
-                if candidate.get("source") != "page_text":
-                    candidate["source"] = _name_source(result)
-                break
-        else:
-            candidates.append(
-                {
-                    "name": result.name,
-                    "confidence": result.moldet_conf,
-                    "source": _name_source(result),
-                }
-            )
-    metadata = result.properties
-    if not isinstance(metadata, dict):
-        return
-    if metadata.get("markush") is True:
-        properties["markush"] = True
-        groups = metadata.get("groups")
-        if isinstance(groups, str):
-            properties["groups"] = groups
+
+
+def _append_labels(properties: dict[str, Any], metadata: dict[str, Any]) -> None:
     # Imported lazily to avoid a circular import at module load time
     # (label_normalization is otherwise dependency-free).
     from mbforge.service.pipeline.detection.label_normalization import (
         LabelKind,
-        normalize_coref_label,
+        normalize_label,
     )
 
     for key in ("formula_label", "label"):
@@ -192,26 +167,34 @@ def _append_detection_metadata(
         # any reader still keyed on ``formula_label`` / ``label`` keeps
         # working.
         properties[key] = value
-        normalized = normalize_coref_label(value)
+        normalized = normalize_label(value)
         if normalized is None:
             # Unknown labels are still recorded for traceability; they
             # just don't contribute a normalized form.
-            properties.setdefault("raw_coref_label", value)
+            properties.setdefault("raw_label", value)
             properties.setdefault("label_kind", LabelKind.UNKNOWN.value)
             continue
         # Only overwrite if we have not yet seen a value; later
         # detections of the same molecule must not erase an earlier
         # label — the first non-empty OCR hit is the canonical one.
-        if "raw_coref_label" not in properties:
-            properties["raw_coref_label"] = normalized.raw
+        if "raw_label" not in properties:
+            properties["raw_label"] = normalized.raw
             properties["normalized_label"] = normalized.normalized
             properties["label_kind"] = normalized.kind.value
+
+
+def _append_context_strings(
+    properties: dict[str, Any], metadata: dict[str, Any]
+) -> None:
     for key in ("role_context", "page_context", "caption"):
         value = metadata.get(key)
         if isinstance(value, str):
             contexts = properties.setdefault("role_contexts", [])
             if value and value not in contexts:
                 contexts.append(value)
+
+
+def _append_ocr_labels(properties: dict[str, Any], metadata: dict[str, Any]) -> None:
     # Crop-label OCR reads (compound numbers / group formulas from the
     # DBSCAN "others" image): keep them for review and Markush hints.
     labels = metadata.get("ocr_labels")
@@ -225,6 +208,45 @@ def _append_detection_metadata(
     primary = metadata.get("ocr_labels_primary")
     if isinstance(primary, str) and primary:
         properties.setdefault("ocr_labels_primary", primary)
+
+
+def _append_detection_metadata(
+    properties: dict[str, Any], result: ExtractionResult
+) -> None:
+    """Preserve labels that may disambiguate Markush from concrete structures.
+
+    The canonical SMILES is not enough for this decision: a generic drawing
+    can be misread as a valid closed SMILES.  Keep the small textual signals
+    supplied by OCR/label extraction when equivalent SMILES are merged.
+
+    For ``formula_label`` and ``label`` keys we additionally run the raw
+    value through :func:`label_normalization.normalize_label` and store
+    the canonical ``raw_label`` / ``normalized_label`` / ``label_kind``
+    triple directly on ``properties``. Downstream persistence reads these
+    fields; the legacy ``formula_label`` / ``label`` keys are still written
+    for back-compat with readers that are keyed on them.
+    """
+    if result.name:
+        _append_name_metadata(properties, result)
+    metadata = result.properties
+    if not isinstance(metadata, dict):
+        return
+    if metadata.get("markush") is True:
+        properties["markush"] = True
+        groups = metadata.get("groups")
+        if isinstance(groups, str):
+            properties["groups"] = groups
+    # Merged drawings of one structure: the weakest recognition governs how
+    # much the molecule needs review, so keep the minimum confidence.
+    conf = metadata.get("rec_conf")
+    if isinstance(conf, (int, float)):
+        previous = properties.get("rec_conf")
+        properties["rec_conf"] = (
+            float(conf) if previous is None else min(float(previous), float(conf))
+        )
+    _append_labels(properties, metadata)
+    _append_context_strings(properties, metadata)
+    _append_ocr_labels(properties, metadata)
 
 
 def select_molecule_name(
@@ -256,12 +278,12 @@ def select_molecule_name(
     # (label_normalization is otherwise dependency-free).
     from mbforge.service.pipeline.detection.label_normalization import (
         LabelKind,
-        normalize_coref_label,
+        normalize_label,
     )
 
     def _rank(indexed: tuple[int, dict[str, Any]]) -> tuple[int, float, int]:
         index, candidate = indexed
-        normalized = normalize_coref_label(candidate["name"])
+        normalized = normalize_label(candidate["name"])
         if normalized is not None and normalized.kind in (
             LabelKind.COMPOUND,
             LabelKind.EXAMPLE,
@@ -293,6 +315,72 @@ def select_molecule_name(
     }
 
 
+def _canonical_smiles(result: ExtractionResult) -> str:
+    try:
+        molecule = Chem.MolFromSmiles(result.smiles)
+    except Exception:  # noqa: BLE001 - one bad SMILES must not stop the page
+        return ""
+    if molecule is None:
+        return ""
+    try:
+        return Chem.MolToSmiles(molecule, canonical=True, isomericSmiles=True)
+    except Exception:  # noqa: BLE001 - canonicalization must not stop the page
+        return ""
+
+
+def _unassigned_compound_groups(
+    results: list[ExtractionResult],
+) -> dict[tuple[int, str], list[ExtractionResult]]:
+    from mbforge.service.pipeline.detection.label_normalization import (
+        LabelKind,
+        normalize_label,
+    )
+
+    groups: dict[tuple[int, str], list[ExtractionResult]] = {}
+    for result in results:
+        if str(result.name or "").strip():
+            continue
+        properties = result.properties if isinstance(result.properties, dict) else {}
+        labels = properties.get("ocr_labels_unassigned")
+        if not isinstance(labels, list) or not labels:
+            continue
+        for text in labels:
+            if not isinstance(text, str) or not text.strip():
+                continue
+            normalized = normalize_label(text)
+            if normalized is None or normalized.kind is not LabelKind.COMPOUND:
+                continue
+            page = -1 if result.page_idx is None else int(result.page_idx)
+            groups.setdefault((page, normalized.normalized), []).append(result)
+            break
+    return groups
+
+
+def _agreed_structure(drawings: list[ExtractionResult]) -> str | None:
+    canonical = {_canonical_smiles(drawing) for drawing in drawings}
+    canonical.discard("")
+    if len(canonical) != 1:
+        # The drawings disagree about the structure: still ambiguous.
+        return None
+    (only,) = canonical
+    if "*" in only:
+        # A Markush scaffold names a scheme, not a finished compound.
+        return None
+    return only
+
+
+def _assign_repeated_label(drawing: ExtractionResult, label: str) -> None:
+    drawing.name = label
+    properties = drawing.properties
+    properties.pop("ocr_labels_unassigned", None)
+    properties.pop("ocr_labels_unassigned_primary", None)
+    assigned = properties.setdefault("ocr_labels", [])
+    if isinstance(assigned, list) and label not in assigned:
+        assigned.append(label)
+    properties["ocr_labels_primary"] = label
+    properties["label_source"] = "repeated_print"
+
+
 def resolve_repeated_print_labels(results: list[ExtractionResult]) -> int:
     """Give a printed number back to the drawings that all show one compound.
 
@@ -307,64 +395,14 @@ def resolve_repeated_print_labels(results: list[ExtractionResult]) -> int:
     drawings that disagree about the structure stay unassigned: that is a
     genuine ambiguity a reader must settle.
     """
-    from mbforge.service.pipeline.detection.label_normalization import (
-        LabelKind,
-        normalize_coref_label,
-    )
-
-    def _canonical(result: ExtractionResult) -> str:
-        try:
-            molecule = Chem.MolFromSmiles(result.smiles)
-        except Exception:  # noqa: BLE001 - one bad SMILES must not stop the page
-            return ""
-        if molecule is None:
-            return ""
-        try:
-            return Chem.MolToSmiles(molecule, canonical=True, isomericSmiles=True)
-        except Exception:  # noqa: BLE001
-            return ""
-
-    groups: dict[tuple[int, str], list[ExtractionResult]] = {}
-    for result in results:
-        if str(result.name or "").strip():
-            continue
-        properties = result.properties if isinstance(result.properties, dict) else {}
-        labels = properties.get("ocr_labels_unassigned")
-        if not isinstance(labels, list) or not labels:
-            continue
-        for text in labels:
-            if not isinstance(text, str) or not text.strip():
-                continue
-            normalized = normalize_coref_label(text)
-            if normalized is None or normalized.kind is not LabelKind.COMPOUND:
-                continue
-            page = -1 if result.page_idx is None else int(result.page_idx)
-            groups.setdefault((page, normalized.normalized), []).append(result)
-            break
-
     resolved = 0
-    for (_page, label), drawings in groups.items():
+    for (_page, label), drawings in _unassigned_compound_groups(results).items():
         if len(drawings) < 2:
             continue
-        canonical = {_canonical(drawing) for drawing in drawings}
-        canonical.discard("")
-        if len(canonical) != 1:
-            # The drawings disagree about the structure: still ambiguous.
-            continue
-        (only,) = canonical
-        if "*" in only:
-            # A Markush scaffold names a scheme, not a finished compound.
+        if _agreed_structure(drawings) is None:
             continue
         for drawing in drawings:
-            drawing.name = label
-            properties = drawing.properties
-            properties.pop("ocr_labels_unassigned", None)
-            properties.pop("ocr_labels_unassigned_primary", None)
-            assigned = properties.setdefault("ocr_labels", [])
-            if isinstance(assigned, list) and label not in assigned:
-                assigned.append(label)
-            properties["ocr_labels_primary"] = label
-            properties["label_source"] = "repeated_print"
+            _assign_repeated_label(drawing, label)
             resolved += 1
     return resolved
 
@@ -448,7 +486,7 @@ def normalize_molecules(
 
         try:
             mol = Chem.MolFromSmiles(raw)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - RDKit parse guard
             logger.debug("RDKit error for %r: %s", raw, exc)
             mol = None
 
@@ -482,7 +520,7 @@ def normalize_molecules(
 
         try:
             canonical = Chem.MolToSmiles(mol, canonical=True, isomericSmiles=True)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - canonicalization failure rejects the candidate
             logger.debug("RDKit canonicalization error for %r: %s", raw, exc)
             _reject(r, identity, "canonicalization_failed")
             continue

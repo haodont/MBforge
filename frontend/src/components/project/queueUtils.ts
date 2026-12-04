@@ -24,11 +24,6 @@ export function deduplicateTasksByDocId(tasks: IngestTask[]): IngestTask[] {
   return [...byDocId.values()]
 }
 
-/** Unique run ids across tasks — a run may span multiple stage rows. */
-export function deduplicateRunIds(tasks: IngestTask[]): string[] {
-  return [...new Set(tasks.map((task) => task.run_id).filter((id): id is string => Boolean(id)))]
-}
-
 export function isPreferredTask(candidate: IngestTask, current: IngestTask): boolean {
   const statusRank = STATUS_RANK[candidate.status] - STATUS_RANK[current.status]
   if (statusRank !== 0) return statusRank < 0

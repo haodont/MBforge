@@ -22,10 +22,6 @@ interface Props {
   selectedIndex?: number
   /** 选中检测回调（用于已识别条目） */
   onSelect?: (index: number, detection?: ExtractionResult) => void
-  /** 触发完整识别（用于 quick-scan bbox-only 条目） */
-  onRecognize?: () => void
-  /** 是否正在识别中 */
-  isRecognizing?: boolean
 }
 
 /** 覆盖层标签：当前读源只有裁图路径，退化为逐页分子序号；有身份字段时优先显示。 */
@@ -55,8 +51,6 @@ const MoleculeOverlay = memo(function MoleculeOverlay({
 
   selectedIndex,
   onSelect,
-  onRecognize,
-  isRecognizing,
 }: Props) {
   // 将 PDF bbox 转换为 CSS 像素坐标
   const boxes: DetectionBox[] = useMemo(() => {
@@ -105,18 +99,12 @@ const MoleculeOverlay = memo(function MoleculeOverlay({
               border: `2px ${isQuickScan ? 'dashed' : 'solid'} ${color}`,
               borderRadius: '3px',
               background: isSelected ? 'var(--accent-muted)' : 'transparent',
-              cursor: isRecognizing ? 'wait' : 'pointer',
-              pointerEvents: isRecognizing ? 'none' : 'auto',
+              cursor: 'pointer',
+              pointerEvents: 'auto',
               opacity: isQuickScan ? 0.85 : 1,
               transition: 'background-color 0.15s, opacity 0.15s',
             }}
-            onClick={() => {
-              if (isQuickScan) {
-                onRecognize?.()
-              } else {
-                onSelect?.(i, box.result)
-              }
-            }}
+            onClick={() => onSelect?.(i, box.result)}
             onMouseEnter={() => setHoveredIdx(i)}
             onMouseLeave={() => setHoveredIdx(null)}
           >
@@ -159,7 +147,7 @@ const MoleculeOverlay = memo(function MoleculeOverlay({
                 lineHeight: 1.4,
                 borderRadius: '6px',
                 border: '1px solid var(--border)',
-                boxShadow: '0 4px 12px rgba(0,0,0,0.2)',
+                boxShadow: 'var(--shadow-popover)',
                 zIndex: 100,
                 pointerEvents: 'none',
                 whiteSpace: 'pre-wrap',

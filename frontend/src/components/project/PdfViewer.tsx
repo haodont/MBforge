@@ -13,9 +13,8 @@ import PdfFloatingControls from './pdf/PdfFloatingControls'
 import PdfContinuousView from './pdf/PdfContinuousView'
 import LocationHighlight from './pdf/LocationHighlight'
 import { savePersistedViewerState } from './pdf/viewerSnapshots'
-import MoleculeEditorDialog from '@/components/molecule/MoleculeEditorDialog'
-import { cropImageUrl, resolveDocumentEvidence } from '@/api/http/library'
-import type { DocumentEvidenceItem } from '@/api/http/library'
+import { resolveDocumentEvidence } from '@/api/http/library'
+import type { DocumentEvidenceItem, PatentFactsSection } from '@/api/http/library'
 import { InlineAlert } from '@/components/ui'
 import { getUserFacingError } from '@/utils/errors'
 import { useDocumentPatentFacts } from '@/api/query/hooks'
@@ -53,7 +52,7 @@ const PdfViewer = forwardRef<PdfViewerHandle, Props>(function PdfViewer(
   // during render trips react-hooks/refs. Destructured values are plain state.
   const {
     currentPage, setCurrentPage,
-    isDetecting, selectedDetection, setSelectedDetection,
+    selectedDetection, setSelectedDetection,
     pageInfo, pageInfoRef, pdfScale, setPdfScale,
     showTextLayer, setShowTextLayer,
     showMoleculeOverlay, setShowMoleculeOverlay,
@@ -62,10 +61,8 @@ const PdfViewer = forwardRef<PdfViewerHandle, Props>(function PdfViewer(
     pdfPageCount,
     ocrBlocks, selectedOcrIndex, setSelectedOcrIndex,
     pdfUrl, pdfLoading, pdfScrollRef,
-    currentDetections, hasTextLayer, canDetect,
-    handleDetectPage, handleRecognizePage,
-    handlePageRendered, handleImageReady, handlePageCount, handleTextContent,
-    handleSaveMolecule,
+    currentDetections, pageDetections, hasTextLayer,
+    handlePageRendered, handlePageCount, handleTextContent,
     handleZoomIn, handleZoomOut, handleZoomReset,
     handleJumpToPage, handleKeyDown, handleWheel, scrollToDetection,
   } = usePdfViewer(doc, libraryRoot, viewerKey, initialPage)
@@ -74,7 +71,6 @@ const PdfViewer = forwardRef<PdfViewerHandle, Props>(function PdfViewer(
     sourcePaneWidth,
     sidePaneTab, setSidePaneTab,
     selectedEvidenceId, setSelectedEvidenceId,
-    editingDetectionIndex, setEditingDetectionIndex,
     continuousMode, toggleContinuousMode,
   } = usePdfSidebarState({ pageInfo, initialSidePaneTab, sidePaneRequestId, viewerKey: persistKey })
   const { data: patentFactsResult } = useDocumentPatentFacts(doc.doc_id, libraryRoot)
@@ -82,7 +78,13 @@ const PdfViewer = forwardRef<PdfViewerHandle, Props>(function PdfViewer(
   const [evidenceTarget, setEvidenceTarget] = useState<(DocumentEvidenceItem & { requestId: number }) | null>(null)
   const [hoveredEvidence, setHoveredEvidence] = useState<DocumentEvidenceItem | null>(null)
   const [evidenceError, setEvidenceError] = useState('')
+  const [sectionHighlight, setSectionHighlight] = useState<{
+    page: number
+    bbox: [number, number, number, number]
+    label: string
+  } | null>(null)
   const evidenceRequest = useRef(0)
+  const sectionRequest = useRef(0)
   const openPatentEvidence = useCallback((evidenceId: string) => {
     const request = ++evidenceRequest.current
     setEvidenceError('')
@@ -122,10 +124,46 @@ const PdfViewer = forwardRef<PdfViewerHandle, Props>(function PdfViewer(
     setPdfScale(Math.min(5, Math.max(0.5, scale)))
   }, [continuousMode, pageInfoRef, pdfScrollRef, setPdfScale])
   const pdfCanvasStyle = useMemo(() => ({
-    background: '#fff',
+    background: 'var(--media-paper)',
     boxShadow: 'var(--shadow-md)',
   }), [])
   const handleContinuousPageChange = useCallback((page: number) => setCurrentPage(page), [setCurrentPage])
+
+  // Contents navigation: in continuous mode the page elements already exist as
+  // placeholders, so scrolling the target into view also moves the render window.
+  const goToPage = useCallback((page: number) => {
+    setCurrentPage(page)
+    setSelectedDetection(null)
+    if (!continuousMode) return
+    requestAnimationFrame(() => {
+      const target = pdfScrollRef.current?.querySelector<HTMLElement>(`[data-page="${page}"]`)
+      target?.scrollIntoView({ block: 'start' })
+    })
+  }, [continuousMode, pdfScrollRef, setCurrentPage, setSelectedDetection])
+
+  // The first evidence row of a section is its printed heading; boxing that row
+  // tells the reader which example the contents jump landed on.
+  const selectSection = useCallback((section: PatentFactsSection) => {
+    goToPage(section.page_start)
+    setSectionHighlight(null)
+    setHoveredEvidence(null)
+    setEvidenceTarget(null)
+    evidenceRequest.current += 1
+    const evidenceId = section.evidence_ids[0]
+    if (!evidenceId) return
+    const request = ++sectionRequest.current
+    void resolveDocumentEvidence(doc.doc_id, evidenceId, libraryRoot).then(evidence => {
+      if (request !== sectionRequest.current || evidence.doc_id !== doc.doc_id) return
+      if (evidence.page !== section.page_start) goToPage(evidence.page)
+      setSectionHighlight({
+        page: evidence.page,
+        bbox: evidence.bbox,
+        label: section.title.split(/[：:]/)[0].trim() || section.title,
+      })
+    }).catch(() => {
+      // The page jump already happened; a missing heading bbox is not an error.
+    })
+  }, [doc.doc_id, goToPage, libraryRoot])
 
   useEffect(() => {
     savePersistedViewerState(persistKey, {
@@ -146,12 +184,28 @@ const PdfViewer = forwardRef<PdfViewerHandle, Props>(function PdfViewer(
     continuousMode,
   ])
 
-  const highlightedBBox = useMemo<[number, number, number, number] | null>(() => {
-    if (hoveredEvidence?.page === currentPage) return hoveredEvidence.bbox
-    if (evidenceTarget?.page === currentPage) return evidenceTarget.bbox
-    if (initialPage === currentPage && initialBbox) return initialBbox
+  const highlighted = useMemo<{
+    bbox: [number, number, number, number]
+    label?: string
+  } | null>(() => {
+    if (hoveredEvidence?.page === currentPage) return { bbox: hoveredEvidence.bbox }
+    if (evidenceTarget?.page === currentPage) return { bbox: evidenceTarget.bbox }
+    if (sectionHighlight?.page === currentPage) return { bbox: sectionHighlight.bbox, label: sectionHighlight.label }
+    if (initialPage === currentPage && initialBbox) return { bbox: initialBbox }
     return null
-  }, [hoveredEvidence, evidenceTarget, currentPage, initialPage, initialBbox])
+  }, [hoveredEvidence, evidenceTarget, sectionHighlight, currentPage, initialPage, initialBbox])
+
+  // Structures carry the section id the overlay assigned by reading order.
+  const moleculeCounts = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const rows of pageDetections.values()) {
+      for (const detection of rows) {
+        if (!detection.section_id) continue
+        counts[detection.section_id] = (counts[detection.section_id] ?? 0) + 1
+      }
+    }
+    return counts
+  }, [pageDetections])
 
   // 覆盖层读源：文档打开时一次性加载全文 bbox（流水线 v2 证据 ∪ 交互识别写入的
   // molecule_detections，后端逐页去重，含低置信/被拒候选，框颜色编码置信度）；
@@ -169,7 +223,6 @@ const PdfViewer = forwardRef<PdfViewerHandle, Props>(function PdfViewer(
     scrollToDetection,
     setSelectedEvidenceId,
     setSelectedOcrIndex,
-    setEditingDetectionIndex,
   })
 
   useImperativeHandle(ref, () => ({
@@ -218,23 +271,20 @@ const PdfViewer = forwardRef<PdfViewerHandle, Props>(function PdfViewer(
                         currentPage={currentPage}
                         selectedDetection={selectedDetection}
                         selectedOcrIndex={selectedOcrIndex}
-                        isDetecting={isDetecting}
                         showMolecules={showMoleculeOverlay}
                         showOcr={showOcrOverlay}
                         onMoleculeClick={onMoleculeClick}
-                        onRecognize={handleRecognizePage}
                         setSelectedDetection={setSelectedDetection}
                         setSelectedOcrIndex={setSelectedOcrIndex}
                         setSelectedEvidenceId={setSelectedEvidenceId}
                       />
-                      {highlightedBBox && pageInfo && (
-                        <LocationHighlight bbox={highlightedBBox} pageInfo={pageInfo} />
+                      {highlighted && pageInfo && (
+                        <LocationHighlight bbox={highlighted.bbox} pageInfo={pageInfo} label={highlighted.label} />
                       )}
                     </>
                   )}
                   onPageChange={handleContinuousPageChange}
                   onPageRendered={handlePageRendered}
-                  onImageReady={handleImageReady}
                   onTextContent={handleTextContent}
                   onPageCount={handlePageCount}
                 />
@@ -244,10 +294,8 @@ const PdfViewer = forwardRef<PdfViewerHandle, Props>(function PdfViewer(
                   pageNumber={currentPage}
                   scale={pdfScale}
                   fitContainerRef={pdfScrollRef}
-                  generateImage
                   showTextLayer={showTextLayer && hasTextLayer}
                   onPageRendered={handlePageRendered}
-                  onImageReady={handleImageReady}
                   onTextContent={handleTextContent}
                   onPageCount={handlePageCount}
                   style={pdfCanvasStyle}
@@ -261,17 +309,15 @@ const PdfViewer = forwardRef<PdfViewerHandle, Props>(function PdfViewer(
                   currentPage={currentPage}
                   selectedDetection={selectedDetection}
                   selectedOcrIndex={selectedOcrIndex}
-                  isDetecting={isDetecting}
                   showMolecules={showMoleculeOverlay}
                   showOcr={showOcrOverlay}
                   onMoleculeClick={onMoleculeClick}
-                  onRecognize={handleRecognizePage}
                   setSelectedDetection={setSelectedDetection}
                   setSelectedOcrIndex={setSelectedOcrIndex}
                   setSelectedEvidenceId={setSelectedEvidenceId}
                 />
-                {highlightedBBox && pageInfo && (
-                  <LocationHighlight bbox={highlightedBBox} pageInfo={pageInfo} />
+                {highlighted && pageInfo && (
+                  <LocationHighlight bbox={highlighted.bbox} pageInfo={pageInfo} label={highlighted.label} />
                 )}
               </>}
             </div>
@@ -313,31 +359,16 @@ const PdfViewer = forwardRef<PdfViewerHandle, Props>(function PdfViewer(
           setSidePaneTab={setSidePaneTab}
           selectedEvidenceId={selectedEvidenceId}
           detections={visibleDetections}
-          isDetecting={isDetecting}
-          canDetect={canDetect}
           patentFacts={patentFacts}
           patentFactsLoadError={patentFactsResult?.ok === false}
+          moleculeCounts={moleculeCounts}
+          onSelectSection={selectSection}
           onOpenEvidence={openPatentEvidence}
           onEvidenceSelect={selectEvidenceItem}
           onEvidenceHover={handleEvidenceHover}
-          onDetect={() => handleDetectPage(true)}
           setSelectedDetection={setSelectedDetection}
-          setEditingDetectionIndex={setEditingDetectionIndex}
         />
       </div>
-
-      {editingDetectionIndex !== null && visibleDetections[editingDetectionIndex] && (
-        <MoleculeEditorDialog
-          smiles={visibleDetections[editingDetectionIndex].smiles || visibleDetections[editingDetectionIndex].esmiles}
-          name={visibleDetections[editingDetectionIndex].name}
-          originalImageUrl={visibleDetections[editingDetectionIndex].mol_img_path
-            ? cropImageUrl(doc.doc_id, visibleDetections[editingDetectionIndex].mol_img_path, libraryRoot)
-            : null}
-          onSave={handleSaveMolecule}
-          onClose={() => setEditingDetectionIndex(null)}
-        />
-      )}
-
     </div>
   )
 })

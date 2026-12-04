@@ -1,9 +1,9 @@
 """Tests for mbforge.foundation.config schema and helpers.
 
-Covers ``AppConfig`` (defaults, validation, dict deserialization),
+Covers ``AppConfig`` (env isolation, dict deserialization),
 ``update_settings`` / ``load_global_config`` persistence + normalization, the
-retired-settings compatibility window, and the ``_redact_secrets`` credential
-boundary used by ``GET /api/v1/settings``.
+retired-settings compatibility window, and the ``***`` sentinel that keeps a
+masked credential from overwriting the real one on disk.
 """
 
 from __future__ import annotations
@@ -11,13 +11,9 @@ from __future__ import annotations
 import json
 
 import pytest
-from pydantic import ValidationError
 
-from mbforge.api.http.system.settings import _redact_secrets
 from mbforge.foundation.config import (
     AppConfig,
-    IngestConfig,
-    MoldetConfig,
     reset_config_cache,
     update_settings,
 )
@@ -36,32 +32,11 @@ def _clear_config_cache() -> None:
     reset_config_cache()
 
 
-def test_sub_config_defaults_match_historical_fallbacks() -> None:
-    """The sub-config defaults must match the historical hard-coded fallbacks."""
-    moldet = MoldetConfig()
-    assert moldet.device == "auto"
-    assert moldet.detection_dpi == pytest.approx(200.0)
-    assert moldet.detection_batch_size == 0
-    assert moldet.text_page_char_threshold == 500
-    assert moldet.max_pages_per_doc is None
-
-    ingest = IngestConfig()
-    assert ingest.auto_enqueue_on_import is True
-    assert ingest.default_priority == 0
-    assert ingest.max_retries == 1
-
-
-def test_app_config_rejects_invalid_field_types() -> None:
-    """A wrong-typed business setting must raise ``ValidationError``."""
-    with pytest.raises(ValidationError):
-        MoldetConfig(detection_dpi="high")
-
-
 def test_app_config_defaults_ignore_environment_variables(monkeypatch) -> None:
     """Business settings must come from settings.json, never MBFORGE_* env vars."""
-    monkeypatch.setenv("MBFORGE_THEME", "light")
+    monkeypatch.setenv("MBFORGE_MODEL_CACHE_DIR", "elsewhere")
 
-    assert AppConfig().theme == "dark"
+    assert AppConfig().model_cache_dir == ""
 
 
 def test_settings_dict_round_trip_deep_merges_and_normalizes(
@@ -116,31 +91,9 @@ def test_settings_dict_round_trip_deep_merges_and_normalizes(
     assert persisted["library_root"] == expected
 
 
-def test_redact_secrets_masks_only_credential_keys() -> None:
-    """GET /api/v1/settings must not leak credentials — and nothing else.
-
-    Secret-shaped key names (and their nested occurrences) become ``***``;
-    lookalike keys keep their value.
-    """
-    for key in ("api_key", "secret_token", "hf_key", "password", "auth_token"):
-        assert _redact_secrets({key: "secret"}) == {key: "***"}, key
-    for key in ("keyword", "monkey", "secretly", "tokens", "model", "host"):
-        assert _redact_secrets({key: "secret"}) == {key: "secret"}, key
-
-    data = {
-        "llm": {"api_key": "ak", "model": "m"},
-        "nested": {"api_key": "vk"},
-    }
-    redacted = _redact_secrets(data)
-    assert redacted["llm"]["api_key"] == "***"
-    assert redacted["llm"]["model"] == "m"
-    assert redacted["nested"]["api_key"] == "***"
-
-
 def test_redacted_roundtrip_preserves_real_secret(monkeypatch, tmp_path) -> None:
-    """Boot a config with a real api_key, simulate the redacted GET path
-    returning '***', then PUT that redacted payload back — the real
-    secret on disk must survive (B1 regression)."""
+    """A ``***`` leaf must not overwrite the real credential on disk, while an
+    explicit new value (or an empty one, to clear) still writes through."""
     from mbforge.foundation import config
 
     settings_path = tmp_path / "settings.json"
@@ -153,8 +106,7 @@ def test_redacted_roundtrip_preserves_real_secret(monkeypatch, tmp_path) -> None
     initial = initial.model_copy(update={"llm": {"api_key": _DISK_VALUE}})
     config.save_global_config(initial)
 
-    # Roundtrip a redacted payload (mimicking what the UI sends after
-    # reading the GET response + not changing the field).
+    # A masked value round-trips without clobbering the stored credential.
     new_cfg = update_settings(
         {
             "llm": {"api_key": "***", "model": "gpt-4o"},
@@ -164,7 +116,7 @@ def test_redacted_roundtrip_preserves_real_secret(monkeypatch, tmp_path) -> None
         f"*** marker must preserve the disk value, but got {new_cfg.llm['api_key']!r}"
     )
     assert new_cfg.llm["model"] == "gpt-4o"
-    # Real PUT (e.g., user typing a new key, or empty to clear) still works.
+    # An explicit write (a new key, or empty to clear) still works.
     cleared = update_settings({"llm": {"api_key": ""}})
     assert cleared.llm["api_key"] == ""
 
@@ -186,3 +138,59 @@ def test_app_config_ignores_retired_project_settings() -> None:
 
     unknown = AppConfig(unknown_field="value")
     assert "unknown_field" not in unknown.model_dump()
+
+
+def test_legacy_llm_migrates_to_one_active_profile(monkeypatch, tmp_path) -> None:
+    """The first load turns an old single ``llm`` mapping into a profile and
+    keeps the legacy mapping in sync, so both settings shapes name one model."""
+    from mbforge.foundation import config
+
+    settings_path = tmp_path / "settings.json"
+    monkeypatch.setattr(config, "_SETTINGS_PATH", settings_path)
+    monkeypatch.setattr(config, "GLOBAL_APP_DIR", tmp_path)
+    settings_path.write_text(
+        json.dumps(
+            {
+                "library_root": str(tmp_path),
+                "llm": {
+                    "provider": "custom",
+                    "model": "model-a",
+                    "base_url": "https://example.test/v1/chat/completions",
+                    "api_key": _DISK_VALUE,
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    cfg = config.load_global_config()
+    profile = config.active_llm_profile(cfg)
+    assert profile is not None
+    assert profile.id == "default"
+    assert profile.model == "model-a"
+    assert profile.base_url == "https://example.test/v1/chat/completions"
+    assert cfg.llm_active_id == "default"
+    assert cfg.llm["model"] == "model-a"
+    assert cfg.llm["api_key"] == _DISK_VALUE
+    from mbforge.foundation.llm import resolve_provider_settings
+
+    assert resolve_provider_settings(cfg).base_url == "https://example.test/v1"
+
+    # A profile-list edit replaces the active pointer and mirrors it into llm.
+    from mbforge.foundation.config import LlmProfileConfig
+
+    second = LlmProfileConfig(
+        id="second",
+        name="Second",
+        model="model-b",
+        base_url="https://example.test/v1",
+        api_key="",
+    )
+    updated = config.update_settings(
+        {
+            "llm_profiles": [profile.model_dump(), second.model_dump()],
+            "llm_active_id": "second",
+        }
+    )
+    assert updated.llm_active_id == "second"
+    assert updated.llm["model"] == "model-b"

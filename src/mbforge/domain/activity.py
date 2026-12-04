@@ -29,6 +29,80 @@ def is_log_potency_metric(metric: str) -> bool:
     )
 
 
+#: Canonical spelling of every unit a reading may print. Keys are NFKC-normalized,
+#: casefolded, whitespace-free, with the micro sign folded to ``u``.
+UNIT_ALIASES: dict[str, str] = {
+    "nm": "nM",
+    "nanomolar": "nM",
+    "um": "μM",
+    "micromolar": "μM",
+    "mm": "mM",
+    "millimolar": "mM",
+    "pm": "pM",
+    "picomolar": "pM",
+    "m": "M",
+    "molar": "M",
+    "%": "%",
+    "percent": "%",
+    "fold": "fold",
+    "x": "fold",
+    "ng/ml": "ng/mL",
+    "h*ng/ml": "h*ng/mL",
+    "min": "min",
+}
+
+#: Printed spellings, longest first so ``mM`` never loses to ``M`` under
+#: ``re.IGNORECASE``. Already escaped; embed as ``(?:{UNIT_PATTERN})``.
+UNIT_PATTERN = "|".join(
+    re.escape(spelling)
+    for spelling in sorted(
+        (
+            "h*ng/mL",
+            "ng/mL",
+            "nanomolar",
+            "micromolar",
+            "millimolar",
+            "picomolar",
+            "molar",
+            "nM",
+            "μM",
+            "µM",
+            "uM",
+            "mM",
+            "pM",
+            "fold",
+            "min",
+            "M",
+            "%",
+            "x",
+        ),
+        key=len,
+        reverse=True,
+    )
+)
+
+
+def _compact_unit(value: object) -> str:
+    return (
+        unicodedata.normalize("NFKC", str(value or ""))
+        .strip()
+        .casefold()
+        .replace("μ", "u")
+        .replace(" ", "")
+    )
+
+
+def canonical_unit_spelling(value: object) -> str:
+    """Canonical unit spelling, or the stripped input when the unit is unknown."""
+    raw = str(value or "").strip()
+    return UNIT_ALIASES.get(_compact_unit(raw), raw)
+
+
+def is_known_unit(value: object) -> bool:
+    """Whether the unit is one :data:`UNIT_ALIASES` can canonicalize."""
+    return _compact_unit(value) in UNIT_ALIASES
+
+
 def assay_method_id(doc_id: str, section_id: str, discriminator: str = "") -> str:
     """Deterministic assay-method ID: doc + owning section (+ which assay).
 

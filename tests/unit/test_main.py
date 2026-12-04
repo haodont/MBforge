@@ -6,14 +6,14 @@ import pytest
 
 
 def test_main_uvicorn_run_options(monkeypatch: pytest.MonkeyPatch) -> None:
-    """CLI flags + MBFORGE_PORT resolve into the uvicorn.run kwargs."""
+    """CLI flags + MBFORGE_PORT resolve into uvicorn.run kwargs."""
     from mbforge import __main__
 
     cases = [
-        (["--reload", "--no-browser"], None, 18792, True),
-        (["--no-browser"], "28792", 28792, False),
+        (["--no-browser"], None, 18792),
+        (["--no-browser"], "28792", 28792),
     ]
-    for argv, env_port, expected_port, expected_reload in cases:
+    for argv, env_port, expected_port in cases:
         if env_port is None:
             monkeypatch.delenv("MBFORGE_PORT", raising=False)
         else:
@@ -28,6 +28,7 @@ def test_main_uvicorn_run_options(monkeypatch: pytest.MonkeyPatch) -> None:
         kwargs = run.call_args.kwargs
         assert kwargs["host"] == "127.0.0.1"
         assert kwargs["port"] == expected_port, argv
-        assert kwargs["reload"] is expected_reload, argv
         assert kwargs["log_level"] == "warning"
-        assert kwargs["reload_dirs"] == (["src"] if expected_reload else None)
+        assert "reload" not in kwargs
+        assert "reload_dirs" not in kwargs
+        assert "reload_excludes" not in kwargs

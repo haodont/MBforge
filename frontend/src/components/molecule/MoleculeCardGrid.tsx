@@ -11,8 +11,6 @@ import './MoleculeCardGrid.css'
 export interface MoleculeCardGridProps {
   molecules: MoleculeRecord[]
   loading: boolean
-  selectedIds: Set<string>
-  onToggleSelect: (molId: string) => void
   onCardClick: (mol: MoleculeRecord) => void
 }
 
@@ -33,8 +31,6 @@ const statusLabelMap: Record<string, string> = {
 export default function MoleculeCardGrid({
   molecules,
   loading,
-  selectedIds,
-  onToggleSelect,
   onCardClick,
 }: MoleculeCardGridProps) {
   const { t } = useTranslation()
@@ -59,8 +55,6 @@ export default function MoleculeCardGrid({
         <MoleculeCard
           key={mol.mol_id}
           molecule={mol}
-          isSelected={selectedIds.has(mol.mol_id)}
-          onToggleSelect={onToggleSelect}
           onCardClick={onCardClick}
         />
       ))}
@@ -70,15 +64,11 @@ export default function MoleculeCardGrid({
 
 interface MoleculeCardProps {
   molecule: MoleculeRecord
-  isSelected: boolean
-  onToggleSelect: (molId: string) => void
   onCardClick: (mol: MoleculeRecord) => void
 }
 
 const MoleculeCard = memo(function MoleculeCard({
   molecule,
-  isSelected,
-  onToggleSelect,
   onCardClick,
 }: MoleculeCardProps) {
   const { t } = useTranslation()
@@ -98,19 +88,7 @@ const MoleculeCard = memo(function MoleculeCard({
       padding={16}
       onClick={handleCardClick}
       className="molecule-card"
-      style={{
-        borderColor: isSelected ? 'var(--accent)' : undefined,
-        background: isSelected ? 'var(--accent-muted)' : undefined,
-      }}
     >
-      <input
-        type="checkbox"
-        checked={isSelected}
-        onClick={(e) => e.stopPropagation()}
-        onChange={() => onToggleSelect(molecule.mol_id)}
-        aria-label={`Select ${molecule.name || molecule.mol_id}`}
-        className="molecule-card__checkbox"
-      />
       <MoleculeDisplay
         smiles={molecule.esmiles}
         name={molecule.name || molecule.mol_id}

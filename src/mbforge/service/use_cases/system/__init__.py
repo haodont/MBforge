@@ -1,1 +1,1 @@
-"""System domain services: readiness probes and diagnostics export."""
+"""System domain services: readiness probes and LLM catalog/settings helpers."""

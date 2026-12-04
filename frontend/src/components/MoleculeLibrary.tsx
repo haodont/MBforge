@@ -1,12 +1,9 @@
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import PageContainer from '@/components/ui/PageContainer'
-import Button from '@/components/ui/Button'
 import IconButton from '@/components/ui/IconButton'
 import Pagination from '@/components/ui/Pagination'
 import Select from '@/components/ui/Select'
-import ConfirmDialog from '@/components/ui/ConfirmDialog'
-import { AddMoleculeDialog } from '@/components/ui/AddMoleculeDialog'
 import { useAppContext } from '@/context/AppContext'
 import { useMoleculeLibrary } from '@/hooks/useMoleculeLibrary'
 import MoleculeFiltersComponent from '@/components/molecule/MoleculeFilters'
@@ -15,14 +12,8 @@ import MoleculeTable from '@/components/molecule/MoleculeTable'
 import MoleculeCardGrid from '@/components/molecule/MoleculeCardGrid'
 import MoleculeDetailDrawer from '@/components/molecule/MoleculeDetailDrawer'
 import { GridIcon, TableIcon } from '@/components/icons'
-import {
-  useBulkDeleteMolecules,
-  useBulkUpdateMoleculeStatus,
-} from '@/api/query/hooks/useMolecules'
-import { showToast } from '@/hooks/useToast'
 import type { MoleculeRecord } from '@/types'
 import type { MoleculeSortField } from '@/hooks/useMoleculeLibrary'
-import { getUserFacingError } from '@/utils/errors'
 import './molecule/MoleculeLibrary.css'
 
 export default function MoleculeLibrary() {
@@ -40,37 +31,17 @@ export default function MoleculeLibrary() {
     sort,
     pagination,
     viewMode,
-    selectedIds,
     setQuery,
     setFilters,
     setSort,
     setPagination,
     setViewMode,
-    toggleSelection,
-    selectRange,
-    selectCurrentPage: selectCurrentPageAction,
-    selectAllResults: selectAllResultsAction,
-    clearSelection,
-    refresh,
     sourceTypeOptions,
     sourceDocOptions,
   } = useMoleculeLibrary(libraryRoot)
 
-  const selectCurrentPage = selectCurrentPageAction
-  const selectAllResults = selectAllResultsAction
-
-  const bulkUpdateStatus = useBulkUpdateMoleculeStatus()
-  const bulkDelete = useBulkDeleteMolecules()
-
   const [selectedMolecule, setSelectedMolecule] = useState<MoleculeRecord | null>(null)
   const [drawerOpen, setDrawerOpen] = useState(false)
-  const [lastClickedId, setLastClickedId] = useState<string | null>(null)
-  const [showAddDialog, setShowAddDialog] = useState(false)
-  const [bulkStatus, setBulkStatus] = useState('')
-  const [isBulkUpdating, setIsBulkUpdating] = useState(false)
-  const [isDeleting, setIsDeleting] = useState(false)
-  const [pendingDeleteOpen, setPendingDeleteOpen] = useState(false)
-  const [pendingStatus, setPendingStatus] = useState<string | null>(null)
 
   const totalPages = useMemo(
     () => Math.max(1, Math.ceil(totalCount / pagination.pageSize)),
@@ -92,48 +63,6 @@ export default function MoleculeLibrary() {
   const handleDrawerClose = () => {
     setDrawerOpen(false)
     setSelectedMolecule(null)
-  }
-
-  const handleSaved = () => {
-    refresh()
-  }
-
-  const handleBulkStatusChange = async (status: string) => {
-    if (!libraryRoot || !status || selectedIds.size === 0) return
-    setPendingStatus(null)
-    setBulkStatus('')
-    setIsBulkUpdating(true)
-    const ids = Array.from(selectedIds)
-    try {
-      const result = await bulkUpdateStatus.mutateAsync({ libraryRoot, molIds: ids, status })
-      if (result.skipped > 0) {
-        showToast(t('mol.bulkStatusPartial', { updated: result.updated, failed: result.skipped }), 'warning')
-      } else {
-        showToast(t('mol.bulkStatusUpdated', { count: result.updated }), 'success')
-      }
-      clearSelection()
-      refresh()
-    } catch (error) {
-      showToast(t('mol.bulkStatusFailed', { error: getUserFacingError(error, t('common.unknownError')) }), 'error')
-    } finally {
-      setIsBulkUpdating(false)
-    }
-  }
-
-  const runDeleteSelected = async () => {
-    if (!libraryRoot || selectedIds.size === 0 || isDeleting) return
-    setPendingDeleteOpen(false)
-    setIsDeleting(true)
-    try {
-      const deleted = await bulkDelete.mutateAsync({ libraryRoot, molIds: Array.from(selectedIds) })
-      clearSelection()
-      refresh()
-      showToast(t('mol.deleteSuccess', { count: deleted }), 'success')
-    } catch (error) {
-      showToast(t('mol.deleteFailed', { error: getUserFacingError(error, t('common.unknownError')) }), 'error')
-    } finally {
-      setIsDeleting(false)
-    }
   }
 
   return (
@@ -170,14 +99,6 @@ export default function MoleculeLibrary() {
                   onQueryChange={setQuery}
                   disabled={loading}
                 />
-                <Button
-                  variant="primary"
-                  size="sm"
-                  onClick={() => setShowAddDialog(true)}
-                  disabled={!libraryRoot}
-                >
-                  {t('mol.add')}
-                </Button>
               </div>
               <MoleculeFiltersComponent
                 filters={filters}
@@ -189,51 +110,11 @@ export default function MoleculeLibrary() {
             </section>
 
             <section className="molecule-library-results__body">
-              <div className="molecule-library-bulk-toolbar" role="toolbar" aria-label={t('mol.bulkToolbar')}>
+              <div className="molecule-library-bulk-toolbar" role="toolbar" aria-label={t('mol.resultsCount', { count: totalCount })}>
                 <div className="molecule-library-bulk-toolbar__summary">
                   <span>{totalCount.toLocaleString()}</span>
                   <span className="molecule-library-results__summary-label">{t('mol.resultsCount', { count: totalCount })}</span>
                 </div>
-                <strong className="molecule-library-bulk-toolbar__count">
-                  {t('mol.selectedCount', { count: selectedIds.size })}
-                </strong>
-                <Button variant="ghost" size="sm" onClick={selectCurrentPage} disabled={loading || molecules.length === 0 || !selectCurrentPage}>
-                  {t('mol.selectCurrentPage')}
-                </Button>
-                <Button variant="ghost" size="sm" onClick={selectAllResults} disabled={loading || totalCount === 0}>
-                  {t('mol.selectAllResults')}
-                </Button>
-                <Select
-                  value={bulkStatus}
-                  onChange={(next) => {
-                    setBulkStatus(next)
-                    if (!next) return
-                    // Confirm before mutating via the dialog; a stray
-                    // Enter/click on the dropdown must not fire the API call.
-                    setPendingStatus(next)
-                  }}
-                  disabled={isBulkUpdating || selectedIds.size === 0}
-                  ariaLabel={t('mol.bulkStatus')}
-                  placeholder={isBulkUpdating ? t('mol.updatingStatus') : t('mol.bulkStatus')}
-                  className="molecule-library-bulk-toolbar__status"
-                  options={[
-                    { value: 'confirmed', label: t('mol.status.confirmed') },
-                    { value: 'pending', label: t('mol.status.pending') },
-                    { value: 'corrected', label: t('mol.status.corrected') },
-                    { value: 'rejected', label: t('mol.status.rejected') },
-                  ]}
-                />
-                <Button variant="ghost" size="sm" onClick={clearSelection} disabled={selectedIds.size === 0 || isBulkUpdating}>
-                  {t('mol.clearSelection')}
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => setPendingDeleteOpen(true)}
-                  disabled={selectedIds.size === 0 || isBulkUpdating || isDeleting}
-                >
-                  {isDeleting ? t('mol.deleting') : t('mol.deleteSelected')}
-                </Button>
               </div>
 
               <div className="molecule-library-results__scroll-area">
@@ -248,21 +129,14 @@ export default function MoleculeLibrary() {
                   <MoleculeTable
                     molecules={molecules}
                     loading={loading}
-                    selectedIds={selectedIds}
                     sort={sort}
                     onSort={handleSort}
-                    onToggleSelect={toggleSelection}
-                    onSelectRange={selectRange}
                     onRowClick={handleRowClick}
-                    lastClickedId={lastClickedId}
-                    setLastClickedId={setLastClickedId}
                   />
                 ) : (
                   <MoleculeCardGrid
                     molecules={molecules}
                     loading={loading}
-                    selectedIds={selectedIds}
-                    onToggleSelect={toggleSelection}
                     onCardClick={handleRowClick}
                   />
                 )}
@@ -297,46 +171,16 @@ export default function MoleculeLibrary() {
                   />
                 </label>
               </div>
-
             </footer>
           </main>
         </div>
       </section>
-
-      {libraryRoot && (
-        <AddMoleculeDialog
-          open={showAddDialog}
-          onClose={() => setShowAddDialog(false)}
-          libraryRoot={libraryRoot}
-          onAdded={handleSaved}
-        />
-      )}
 
       <MoleculeDetailDrawer
         molecule={selectedMolecule}
         open={drawerOpen}
         libraryRoot={libraryRoot}
         onClose={handleDrawerClose}
-        onSaved={handleSaved}
-      />
-
-      <ConfirmDialog
-        open={pendingDeleteOpen}
-        title={t('mol.deleteSelected')}
-        message={t('mol.deleteConfirm', { count: selectedIds.size })}
-        confirmLabel={t('mol.deleteSelected')}
-        loading={isDeleting}
-        onConfirm={() => void runDeleteSelected()}
-        onCancel={() => setPendingDeleteOpen(false)}
-      />
-      <ConfirmDialog
-        open={pendingStatus !== null}
-        title={t('mol.bulkStatus')}
-        message={pendingStatus ? t('mol.bulkStatusConfirm', { count: selectedIds.size, status: pendingStatus }) : ''}
-        confirmLabel={t('mol.bulkStatus')}
-        loading={isBulkUpdating}
-        onConfirm={() => { if (pendingStatus) void handleBulkStatusChange(pendingStatus) }}
-        onCancel={() => { setPendingStatus(null); setBulkStatus('') }}
       />
     </PageContainer>
   )

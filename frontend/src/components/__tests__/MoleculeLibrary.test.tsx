@@ -27,10 +27,6 @@ vi.mock('@/components/molecule/MoleculeDetailDrawer', () => ({
   default: () => null,
 }))
 
-vi.mock('@/components/ui/AddMoleculeDialog', () => ({
-  AddMoleculeDialog: () => null,
-}))
-
 vi.mock('react-i18next', () => ({
   initReactI18next: { type: '3rdParty', init: () => {} },
   useTranslation: () => ({
@@ -87,7 +83,6 @@ describe('MoleculeLibrary', () => {
       sort: { field: 'created_at', direction: 'desc' },
       pagination: { page: 1, pageSize: 50 },
       viewMode: 'table',
-      selectedIds: new Set(['molecule-1']),
       sourceTypeOptions: [],
       sourceDocOptions: [],
       setQuery: vi.fn(),
@@ -95,11 +90,6 @@ describe('MoleculeLibrary', () => {
       setSort: vi.fn(),
       setPagination: vi.fn(),
       setViewMode,
-      toggleSelection: vi.fn(),
-      selectRange: vi.fn(),
-      selectAll: vi.fn(),
-      clearSelection: vi.fn(),
-      refresh: vi.fn(),
     })
   })
 

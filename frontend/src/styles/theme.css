@@ -12,13 +12,21 @@
 
 :root {
   /* ---- 表面层级（app bg → 卡片 → 抬升 → 浮层） ---- */
-  --bg-base: #FFFCF0;       /* Flexoki paper */
+  --bg-base: #FFFFFF;       /* page background: pure white */
   --bg-surface: #F2F0E5;    /* base-50 */
   --bg-elevated: #E6E4D9;   /* base-100 */
-  --bg-overlay: #FFFCF0;
   --bg-hover: #DAD8CE;      /* base-150 */
   --bg-input: #FFFCF0;
-  --bg-active: #DAD8CE;
+  /* 代码/JSON 块与内嵌面板的"下沉"表面，比卡片更深一档。 */
+  --surface-sunken: #EFEDE2;
+  /* 浮在任意内容上的半透明玻璃面（置信度徽标、悬浮标签）。 */
+  --surface-glass: rgba(255, 252, 240, 0.92);
+  /* 纸张：PDF 页面、分子结构裁剪图、RDKit 画布。它属于素材本身，
+     两种主题下都是白纸，不要跟随表面令牌变化。 */
+  --media-paper: #FFFFFF;
+  --border-media: rgba(16, 15, 15, 0.12);
+  /* 遮罩（模态、抽屉背后的压暗层）。 */
+  --scrim: rgba(16, 15, 15, 0.45);
 
   /* ---- 品牌色（墨蓝；cyan 用于链接/活动态） ---- */
   --accent: #205EA6;        /* blue-600 */
@@ -28,13 +36,13 @@
   --accent-muted: rgba(32, 94, 166, 0.1);
   --accent-shadow: rgba(32, 94, 166, 0.22);
   --accent-ring: rgba(32, 94, 166, 0.3);
+  --selection-bg: rgba(32, 94, 166, 0.22);
 
-  /* ---- 文字（Flexoki tx / tx-2 / tx-3） ---- */
+  /* ---- 文字（Flexoki tx / tx-2 / tx-3） ----
+     muted 在 hover/elevated 表面上仍保持 ≥4.5:1，可以承载说明性正文。 */
   --text-primary: #100F0F;
   --text-secondary: #575653;
-  --text-muted: #6F6E69;
-  --text-tertiary: #878580;
-  --text-inverse: #F2F0E5;
+  --text-muted: #5F5D58;
   --text-on-accent: #FFFCF0;
 
   /* ---- 边框 ----
@@ -49,6 +57,9 @@
   --border-subtle: #E6E4D9;
   --border-light: #CECDC3;
   --border-strong: #B7B5AC;
+  /* Editable-control outline: ≥3:1 against --bg-input so an empty field is
+     still visible (WCAG 1.4.11). Cards and dividers keep the quieter ramp. */
+  --border-control: #85837A;
 
   /* ---- 语义色（fg = 文本/图标，muted = 背景 tint，border = 描边） ---- */
   --success: #66800B;
@@ -61,14 +72,14 @@
   --warning-border: rgba(188, 82, 21, 0.3);
   --danger: #AF3029;
   --danger-fg: #AF3029;
-  --danger-muted: rgba(175, 48, 41, 0.1);
+  --danger-muted: rgba(175, 48, 41, 0.12);
   --danger-border: rgba(175, 48, 41, 0.3);
   --info: #24837B;
   --info-fg: #1C6C66;
   --info-muted: rgba(36, 131, 123, 0.12);
-  --info-border: rgba(36, 131, 123, 0.3);
 
   /* ---- 圆角（同心规则：外 = 内 + padding） ---- */
+  --radius-sm: 4px;
   --radius-control: 6px;
   --radius-md: 8px;
   --radius-card: 12px;
@@ -82,14 +93,13 @@
   --space-4: 16px;
   --space-5: 20px;
   --space-6: 24px;
-  --space-7: 32px;
-  --space-8: 40px;
-  --space-9: 48px;
 
-  /* ---- 阴影（三级海拔 + 焦点环） ---- */
+  /* ---- 阴影（三级海拔 + 弹层 + 焦点环） ---- */
   --shadow-sm: 0 1px 2px rgba(16, 15, 15, 0.06);
   --shadow-md: 0 2px 6px rgba(16, 15, 15, 0.07), 0 8px 24px rgba(16, 15, 15, 0.08);
   --shadow-lg: 0 8px 16px rgba(16, 15, 15, 0.09), 0 20px 48px rgba(16, 15, 15, 0.14);
+  --shadow-popover: 0 4px 16px rgba(16, 15, 15, 0.12);
+  --shadow-thumb: 0 1px 3px rgba(16, 15, 15, 0.2);
   --focus-ring: 0 0 0 3px var(--accent-ring);
 
   /* ---- 字号阶梯 ---- */
@@ -115,45 +125,22 @@
   /* ---- 动效 ---- */
   --dur-fast: 120ms;
   --dur-base: 200ms;
-  --dur-slow: 300ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
-  --ease-emphasized: cubic-bezier(0.3, 1.3, 0.5, 1);
 
-  /* ---- MoleculeOverlay 状态色 ---- */
-  --status-text: #1C6C66;
-  --status-text-bg: #DDF1E4;
-  --status-scanned: #9D4310;
-  --status-scanned-bg: #FAEEC6;
+  /* ---- MoleculeOverlay 状态色（OCR 块类型；被 --<semantic> 覆盖的已删除） ---- */
   --status-mixed: #5E409D;
-  --status-mixed-bg: #F0EAEC;
-
-  /* ---- 消息气泡 ---- */
-  --ai-bg: #E1ECEB;
-  --ai-border: #ABCFE2;
-  --ai-shadow: rgba(32, 94, 166, 0.12);
-  --user-bg: linear-gradient(135deg, #205EA6, #1A4F8C);
 
   /* ---- PDF Viewer 浮层 ---- */
-  --pdf-toolbar-bg: rgba(255, 252, 240, 0.9);
   --pdf-floating-bg: rgba(255, 252, 240, 0.96);
   --pdf-floating-border: rgba(218, 216, 206, 0.9);
   --pdf-floating-shadow: 0 8px 24px rgba(16, 15, 15, 0.12);
 
-  /* ---- Responsive breakpoints ----
-     Standardize the set of widths the UI scales against so we stop
-     scattering 380/640/720/767/800/920/1023/1050/1180 literals across
-     per-component CSS. Use ``var(--bp-<name>) max-width`` queries
-     (or JS via ``window.matchMedia``) instead of the raw pixels.
-     Names follow the rough device class they target. */
-  --bp-phone: 380px;       /* small phones in landscape */
-  --bp-tablet-s: 640px;    /* phone-class, large portrait phones */
-  --bp-tablet: 720px;      /* small tablets / large landscape phones */
-  --bp-tablet-l: 767px;    /* iPad portrait / 7" tablets */
-  --bp-laptop-s: 800px;    /* small laptops / 2-in-1 */
-  --bp-laptop: 920px;      /* standard laptops */
-  --bp-laptop-l: 1023px;   /* laptop with side rail */
-  --bp-desktop-s: 1050px;  /* narrow desktop / wide tablet landscape */
-  --bp-desktop: 1180px;    /* standard desktop */
+  /* ---- 断点 ----
+     媒体查询里不能使用 var()，因此这里不再定义 --bp-* 死变量。
+     唯一的数值来源是 styles/responsive.ts 的 BREAKPOINTS（JS 侧）；
+     CSS 里必须写同一组字面值，新增断点时两处同改：
+       tablet-s 640 / tablet 720 / tablet-l 767 / laptop-s 800 /
+       laptop 920 / laptop-l 1023 / desktop-s 1050 / desktop 1180。 */
 }
 
 [data-theme='dark'] {
@@ -161,10 +148,12 @@
   --bg-base: #100F0F;
   --bg-surface: #1C1B1A;
   --bg-elevated: #282726;
-  --bg-overlay: #1C1B1A;
   --bg-hover: #343331;
   --bg-input: #100F0F;
-  --bg-active: #343331;
+  --surface-sunken: #151413;
+  --surface-glass: rgba(28, 27, 26, 0.92);
+  --border-media: rgba(206, 205, 195, 0.14);
+  --scrim: rgba(0, 0, 0, 0.6);
 
   /* ---- 品牌色（dark theme uses blue-300 so accent text stays legible） ---- */
   --accent: #66A0C8;
@@ -174,13 +163,13 @@
   --accent-muted: rgba(102, 160, 200, 0.14);
   --accent-shadow: rgba(102, 160, 200, 0.28);
   --accent-ring: rgba(102, 160, 200, 0.32);
+  --selection-bg: rgba(102, 160, 200, 0.28);
 
-  /* ---- 文字 ---- */
+  /* ---- 文字 ----
+     muted 保持 ≥4.5:1（包括 --bg-hover 表面）。 */
   --text-primary: #CECDC3;
   --text-secondary: #B7B5AC;
-  --text-muted: #878580;
-  --text-tertiary: #6F6E69;
-  --text-inverse: #100F0F;
+  --text-muted: #A19E97;
   --text-on-accent: #100F0F;
 
   /* ---- 边框 ---- (see :root above for the convention) */
@@ -188,6 +177,7 @@
   --border-subtle: #282726;
   --border-light: #403E3C;
   --border-strong: #575653;
+  --border-control: #65635F;
 
   /* ---- 语义色 ---- */
   --success: #879A39;
@@ -205,44 +195,19 @@
   --info: #3AA99F;
   --info-fg: #3AA99F;
   --info-muted: rgba(58, 169, 159, 0.15);
-  --info-border: rgba(58, 169, 159, 0.35);
 
   /* ---- 阴影（深色用内发光 ring 分层） ---- */
   --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(206, 205, 195, 0.04);
   --shadow-md: 0 4px 16px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(206, 205, 195, 0.06);
   --shadow-lg: 0 16px 40px rgba(0, 0, 0, 0.6), 0 0 0 1px rgba(206, 205, 195, 0.08);
+  --shadow-popover: 0 4px 16px rgba(0, 0, 0, 0.55), 0 0 0 1px rgba(206, 205, 195, 0.06);
+  --shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.6);
 
   /* ---- MoleculeOverlay 状态色 ---- */
-  --status-text: #3AA99F;
-  --status-text-bg: rgba(58, 169, 159, 0.15);
-  --status-scanned: #DA702C;
-  --status-scanned-bg: rgba(218, 112, 44, 0.15);
   --status-mixed: #8B7EC8;
-  --status-mixed-bg: rgba(139, 126, 200, 0.16);
-
-  /* ---- 消息气泡 ---- */
-  --ai-bg: #12253B;
-  --ai-border: #163B66;
-  --ai-shadow: rgba(102, 160, 200, 0.18);
-  --user-bg: linear-gradient(135deg, #66A0C8, #4385BE);
 
   /* ---- PDF Viewer 浮层 ---- */
-  --pdf-toolbar-bg: rgba(16, 15, 15, 0.88);
   --pdf-floating-bg: rgba(28, 27, 26, 0.96);
   --pdf-floating-border: rgba(52, 51, 49, 0.9);
   --pdf-floating-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
-
-  /* ---- Responsive breakpoints (dark) ----
-     Breakpoints are color-mode-agnostic, so we intentionally repeat
-     the same numeric values here. Reference via ``var(--bp-*)`` in
-     ``@media`` queries. */
-  --bp-phone: 380px;
-  --bp-tablet-s: 640px;
-  --bp-tablet: 720px;
-  --bp-tablet-l: 767px;
-  --bp-laptop-s: 800px;
-  --bp-laptop: 920px;
-  --bp-laptop-l: 1023px;
-  --bp-desktop-s: 1050px;
-  --bp-desktop: 1180px;
 }

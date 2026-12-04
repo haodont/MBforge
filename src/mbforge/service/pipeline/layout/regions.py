@@ -45,6 +45,33 @@ def px_box_to_pdf(
     )
 
 
+def normalized_box_to_pdf(
+    bbox: Sequence[float],
+    *,
+    page_size_px: tuple[float, float],
+    dpi: float = DEFAULT_RENDER_DPI,
+) -> tuple[float, float, float, float]:
+    """MolDet's normalized box → PDF points, rounded once at the end.
+
+    The one conversion both consumers of a detection use. Evidence identity is
+    a hash of the rounded bbox, so a drawing recognized by the molecule pass and
+    masked by the layout pass only join into one row when they compute the same
+    numbers: rounding to integer pixels first (as a crop must) shifts the box by
+    up to half a pixel — 0.18 pt at 200 DPI — and mints a second, empty row.
+    """
+    width_px, height_px = (float(value) for value in page_size_px)
+    scale = px_per_pt(dpi)
+    x0, y0, x1, y1 = (float(value) for value in bbox)
+    return tuple(  # type: ignore[return-value]
+        round(value, 2)
+        for value in px_box_to_pdf(
+            (x0 * width_px, y0 * height_px, x1 * width_px, y1 * height_px),
+            height_px / scale,
+            scale,
+        )
+    )
+
+
 def build_regions(
     boxes: Sequence[Any],
     *,
@@ -129,8 +156,6 @@ def molecule_regions(
             ``score``, or dicts with the same keys.
     """
     width_px, height_px = (float(value) for value in page_size_px)
-    scale = px_per_pt(dpi)
-    page_height_pt = height_px / scale
 
     regions: list[dict[str, Any]] = []
     for seq, molecule in enumerate(molecules):
@@ -161,10 +186,11 @@ def molecule_regions(
                 "source": source,
                 "reading_order": seq,
                 "bbox_px": [round(value, 2) for value in bbox_px],
-                "bbox_pdf": [
-                    round(value, 2)
-                    for value in px_box_to_pdf(bbox_px, page_height_pt, scale)
-                ],
+                "bbox_pdf": list(
+                    normalized_box_to_pdf(
+                        normalized, page_size_px=page_size_px, dpi=dpi
+                    )
+                ),
             }
         )
     return regions
@@ -174,6 +200,7 @@ __all__ = [
     "DEFAULT_RENDER_DPI",
     "build_regions",
     "molecule_regions",
+    "normalized_box_to_pdf",
     "px_box_to_pdf",
     "px_per_pt",
 ]

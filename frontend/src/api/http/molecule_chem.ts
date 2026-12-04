@@ -1,20 +1,9 @@
-/** Chem / SAR / relation / cluster analysis wrappers (client.ts compatible). */
+/** Chem reads the display surfaces need: SMILES validation, descriptors, SVG. */
 
 import { httpPost, invokeWithError } from './_utils'
 import { ErrorCode } from '@/utils/errors'
 
-export interface MoleculeStats {
-  total: number
-  with_activity?: number
-  pending?: number
-}
-
-// ============================================================================
-// 化学信息学 (FastAPI 后端,通过 /api/v1/chem/* 路由访问 Python 侧 RDKit/chematic)
-// ============================================================================
-
-
-export interface SmilesValidation {
+interface SmilesValidation {
   valid: boolean
   canonical_smiles: string | null
   error: string | null
@@ -29,10 +18,6 @@ async function requestSmilesValidation(smiles: string): Promise<SmilesValidation
     throw new Error('SMILES validation returned an unexpected result count')
   }
   return responses[0]
-}
-
-export async function chemValidateSmiles(smiles: string): Promise<SmilesValidation> {
-  return requestSmilesValidation(smiles)
 }
 
 export interface ValidationIssue {
@@ -58,29 +43,6 @@ export async function validateSmiles(smiles: string): Promise<ValidateResponse> 
     canonical_smiles: raw.canonical_smiles,
     issues: [{ code: 'SYNTAX', severity: 'error', message }],
   }
-}
-
-export async function chemTanimotoSimilarity(smilesA: string, smilesB: string): Promise<number> {
-  const resp = await invokeWithError(
-    () => httpPost<{ similarity: number }>('/api/v1/chem/tanimoto', { smiles_a: smilesA, smiles_b: smilesB }),
-    ErrorCode.ApiError,
-  )
-  return resp.similarity
-}
-
-export async function chemTanimotoBatchFilter(
-  querySmiles: string,
-  candidates: Array<[string, string]>,
-  threshold = 0.5,
-): Promise<Array<[string, string, number]>> {
-  return invokeWithError(
-    () => httpPost<Array<[string, string, number]>>('/api/v1/chem/substructure-search', {
-      query: querySmiles,
-      candidates,
-      threshold,
-    }),
-    ErrorCode.ApiError,
-  )
 }
 
 // ============================================================================

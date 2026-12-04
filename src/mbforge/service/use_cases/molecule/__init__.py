@@ -1,1 +1,1 @@
-"""Molecule domain services: queries, recorrection, and detection."""
+"""Molecule domain services: queries, recognition and recorrection."""

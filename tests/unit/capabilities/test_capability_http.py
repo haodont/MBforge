@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 
@@ -24,6 +25,7 @@ def test_manifest_lists_read_and_write_capabilities(app_client: TestClient) -> N
         "query_activities",
         "propose_review",
         "list_review_queue",
+        "decide_review",
         "get_vocabulary",
         "library_briefing",
     } <= names
@@ -81,34 +83,13 @@ def test_search_evidence_returns_an_empty_page(app_client: TestClient) -> None:
     assert body["next_offset"] is None
 
 
-def test_inspect_visual_page_molecules_reports_a_missing_document(
-    app_client: TestClient,
+@pytest.mark.parametrize("action", ["page_molecules", "page_text", "page_image"])
+def test_inspect_visual_reports_a_missing_document(
+    app_client: TestClient, action: str
 ) -> None:
     response = app_client.post(
         "/api/v1/capabilities/inspect_visual",
-        json={"action": "page_molecules", "doc_id": "missing", "page": 1},
-    )
-    assert response.status_code == 404
-    assert response.json()["error_code"] == "not_found"
-
-
-def test_inspect_visual_page_text_reports_a_missing_document(
-    app_client: TestClient,
-) -> None:
-    response = app_client.post(
-        "/api/v1/capabilities/inspect_visual",
-        json={"action": "page_text", "doc_id": "missing", "page": 1},
-    )
-    assert response.status_code == 404
-    assert response.json()["error_code"] == "not_found"
-
-
-def test_inspect_visual_page_image_reports_a_missing_document(
-    app_client: TestClient,
-) -> None:
-    response = app_client.post(
-        "/api/v1/capabilities/inspect_visual",
-        json={"action": "page_image", "doc_id": "missing", "page": 1},
+        json={"action": action, "doc_id": "missing", "page": 1},
     )
     assert response.status_code == 404
     assert response.json()["error_code"] == "not_found"
@@ -142,7 +123,7 @@ def test_inspect_visual_maps_recognizer_output(
 
     def fake_recognize(_image):
         return SimpleNamespace(
-            smiles="CCO", esmiles="CCO<sep>", coref=["7"], coref_primary="7"
+            smiles="CCO", esmiles="CCO<sep>", labels=["7"], label_primary="7"
         )
 
     monkeypatch.setattr(recognition, "recognize_molecule", fake_recognize)
@@ -154,7 +135,7 @@ def test_inspect_visual_maps_recognizer_output(
     data = response.json()["data"]
     assert data["smiles"] == "CCO"
     assert data["esmiles"] == "CCO<sep>"
-    assert data["coref"] == ["7"] and data["recognized"] is True
+    assert data["labels"] == ["7"] and data["recognized"] is True
 
 
 def test_verify_structures_reports_a_missing_document(
@@ -245,7 +226,7 @@ def test_get_binding_candidates_joins_readings_to_structures(
 
     from mbforge.contracts.measurement import MeasurementRecord
     from mbforge.db.document_records import insert as insert_document
-    from mbforge.db.measurement_store import replace_document_measurements
+    from mbforge.db.measurements.writes import replace_document_measurements
     from mbforge.db.source_evidence import persist_source_evidence
     from mbforge.domain.evidence import SourceEvidence
 
@@ -339,7 +320,7 @@ def test_analyze_series_joins_molecules_to_attributed_readings(
         MeasurementRecord,
     )
     from mbforge.db.document_records import insert as insert_document
-    from mbforge.db.measurement_store import replace_document_measurements
+    from mbforge.db.measurements.writes import replace_document_measurements
     from mbforge.db.sqlite.database import DatabaseManager
 
     doc_id = "doc-sar-cap"
@@ -448,7 +429,6 @@ def test_analyze_series_joins_molecules_to_attributed_readings(
     )
     assert response.status_code == 200
     data = response.json()["data"]
-    assert data["short_id"] == doc_id[:12]
     by_id = {item["mol_id"]: item for item in data["items"]}
     assert set(by_id) == {"CCO", "CCN"}
 
@@ -477,7 +457,7 @@ def test_analyze_series_joins_molecules_to_attributed_readings(
     assert "m4-rejected" not in every
 
 
-def test_assign_attribution_writes_an_agent_link(
+def test_assign_attributions_writes_an_agent_link(
     app_client: TestClient, tmp_library: Path
 ) -> None:
     """The agent's adjudication becomes a link; a human link outranks it.
@@ -488,8 +468,8 @@ def test_assign_attribution_writes_an_agent_link(
     """
     from mbforge.contracts.measurement import MeasurementRecord
     from mbforge.db.document_records import insert as insert_document
-    from mbforge.db.measurement_store import replace_document_measurements
-    from mbforge.db.molecule_store import create as create_molecule
+    from mbforge.db.measurements.writes import replace_document_measurements
+    from mbforge.db.molecules.catalog import create as create_molecule
     from mbforge.db.sqlite.database import DatabaseManager
     from mbforge.service.use_cases.documents.activity_queries import (
         list_activity_records,
@@ -532,8 +512,11 @@ def test_assign_attribution_writes_an_agent_link(
         ],
     )
 
-    payload = {"doc_id": doc_id, "measurement_id": "m-1", "mol_id": "CCO"}
-    denied = app_client.post("/api/v1/capabilities/assign_attribution", json=payload)
+    payload = {
+        "doc_id": doc_id,
+        "decisions": [{"measurement_id": "m-1", "mol_id": "CCO"}],
+    }
+    denied = app_client.post("/api/v1/capabilities/assign_attributions", json=payload)
     assert denied.status_code == 403
     assert denied.json()["error_code"] == "capability_forbidden"
 
@@ -545,20 +528,29 @@ def test_assign_attribution_writes_an_agent_link(
     )
 
     response = app_client.post(
-        "/api/v1/capabilities/assign_attribution",
-        json={**payload, "confidence": 0.9},
+        "/api/v1/capabilities/assign_attributions",
+        json={
+            "doc_id": doc_id,
+            "decisions": [
+                {"measurement_id": "m-1", "mol_id": "CCO", "confidence": 0.9}
+            ],
+        },
         headers={"x-mbforge-token": token},
     )
     assert response.status_code == 200
     body = response.json()
-    assert body["data"]["method"] == "agent"
-    assert body["data"]["review_status"] == "accepted"
-    assert body["data"]["attribution_id"]
+    written = body["data"]["written"][0]
+    assert written["method"] == "agent"
+    assert written["review_status"] == "accepted"
+    assert written["attribution_id"]
 
     # A structure the library does not hold is refused, not written.
     unknown = app_client.post(
-        "/api/v1/capabilities/assign_attribution",
-        json={"doc_id": doc_id, "measurement_id": "m-1", "mol_id": "NOPE"},
+        "/api/v1/capabilities/assign_attributions",
+        json={
+            "doc_id": doc_id,
+            "decisions": [{"measurement_id": "m-1", "mol_id": "NOPE"}],
+        },
         headers={"x-mbforge-token": token},
     )
     assert unknown.status_code == 404
@@ -583,8 +575,8 @@ def test_assign_attributions_writes_a_validated_batch(
     """
     from mbforge.contracts.measurement import MeasurementRecord
     from mbforge.db.document_records import insert as insert_document
-    from mbforge.db.measurement_store import replace_document_measurements
-    from mbforge.db.molecule_store import create as create_molecule
+    from mbforge.db.measurements.writes import replace_document_measurements
+    from mbforge.db.molecules.catalog import create as create_molecule
     from mbforge.db.sqlite.database import DatabaseManager
     from mbforge.service.use_cases.documents.activity_queries import (
         list_activity_records,
@@ -718,12 +710,17 @@ def test_review_queue_lists_pending_decisions_with_their_review_center_ids(
     ]
     item = data["items"][0]
     assert (item["kind"], item["item_id"]) == ("designation_unbound", "unbound-1")
-    assert (item["doc_id"], item["short_id"]) == ("a" * 64, "a" * 12)
+    assert item["doc_id"] == "a" * 64
     assert (item["page"], item["status"]) == (62, "pending")
     assert item["bbox"] == [10.0, 20.0, 30.0, 40.0]
     assert (item["name"], item["confidence"]) == ("A-2", 0.87)
     assert item["reasons"] == ["printings disagree"]
     assert item["payload"] == {"measurement_id": "m-1"}
+    assert item["necessity"] == {
+        "level": "blocking",
+        "reason": "reading_without_structure",
+        "sar_effect": "missing_structure_activity_pair",
+    }
 
 
 def test_review_queue_stats_follow_the_document_filter(
@@ -789,66 +786,178 @@ def test_review_queue_rejects_an_unknown_kind(app_client: TestClient) -> None:
     assert response.json()["detail"] == "not_a_kind"
 
 
+def test_decide_review_records_the_human_decision_and_refuses_an_unnarrowed_batch(
+    app_client: TestClient, tmp_library: Path
+) -> None:
+    """The CLI is the human gate: a named decision lands with its rationale,
+    a scope decides only what it narrows to, and a batch that would decide the
+    whole queue is refused instead of running."""
+    from mbforge.db.sqlite.database import DatabaseManager
+    from mbforge.service.ports import get_repositories
+
+    DatabaseManager.get(str(tmp_library)).initialize()
+    review = get_repositories(str(tmp_library)).review
+    for item_id in ("r-1", "r-2", "r-3"):
+        review.insert_review_item(
+            item_id=item_id,
+            kind="review_required",
+            doc_id="a" * 64,
+            page=1,
+            reasons=["needs a human"],
+            payload={},
+        )
+
+    denied = app_client.post(
+        "/api/v1/capabilities/decide_review",
+        json={
+            "action": "confirm",
+            "items": [{"kind": "review_required", "item_id": "r-1"}],
+        },
+    )
+    assert denied.status_code == 403
+
+    app_client.get("/api/v1/capabilities/guide")
+    token = (
+        (tmp_library / ".mbforge" / "capability-token")
+        .read_text(encoding="utf-8")
+        .strip()
+    )
+    headers = {"x-mbforge-token": token}
+
+    named = app_client.post(
+        "/api/v1/capabilities/decide_review",
+        json={
+            "action": "confirm",
+            "reason": "the person agreed",
+            "items": [{"kind": "review_required", "item_id": "r-1"}],
+        },
+        headers=headers,
+    )
+    assert named.status_code == 200
+    data = named.json()["data"]
+    assert (data["updated"], data["skipped"]) == (1, 0)
+    assert data["results"] == [
+        {
+            "kind": "review_required",
+            "item_id": "r-1",
+            "status": "confirmed",
+            "applied": False,
+            "error": None,
+        }
+    ]
+    _entity_type, history = review.history("r-1")
+    assert history[0]["reason"] == "the person agreed"
+
+    scoped = app_client.post(
+        "/api/v1/capabilities/decide_review",
+        json={
+            "action": "reject",
+            "reason": "the person declined",
+            "scope": {"kind": "review_required"},
+        },
+        headers=headers,
+    )
+    assert scoped.status_code == 200
+    assert scoped.json()["data"]["updated"] == 2
+    assert review.stats()["pending"] == 0
+
+    unnarrowed = app_client.post(
+        "/api/v1/capabilities/decide_review",
+        json={"action": "confirm", "scope": {}},
+        headers=headers,
+    )
+    assert unnarrowed.status_code == 422
+    assert unnarrowed.json()["error_code"] == "validation_error"
+
+    both = app_client.post(
+        "/api/v1/capabilities/decide_review",
+        json={
+            "action": "confirm",
+            "items": [{"kind": "review_required", "item_id": "r-1"}],
+            "scope": {"kind": "review_required"},
+        },
+        headers=headers,
+    )
+    assert both.status_code == 422
+
+
 def _seed_run(
     root: Path,
-    run_id: str,
-    *,
     doc_id: str,
+    *,
     stages: dict[str, str],
     errors: dict[str, str] | None = None,
+    job_id: str | None = None,
 ) -> None:
-    """Insert one run's queue nodes without going through the pipeline."""
+    """Insert one document job without running the pipeline."""
     from mbforge.db.sqlite.database import DatabaseManager
 
     db = DatabaseManager.get(str(root))
     db.initialize()
+    failing = next(
+        (stage for stage, status in stages.items() if status == "failed"), None
+    )
+    processing = next(
+        (
+            stage
+            for stage, status in stages.items()
+            if status in ("processing", "pending")
+        ),
+        None,
+    )
+    current = failing or processing or next(reversed(stages), "extract")
+    if failing:
+        status = "failed"
+    elif any(value == "processing" for value in stages.values()):
+        status = "processing"
+    elif processing:
+        status = "pending"
+    else:
+        status = "done"
+    job_id = job_id or f"{doc_id[:8]}-job"
     with db.connection() as conn:
-        for stage, status in stages.items():
-            conn.execute(
-                "INSERT INTO ingest_queue "
-                "(id, file_path, doc_id, stage, run_id, status, error) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (
-                    f"{run_id}-{stage}",
-                    "doc.pdf",
-                    doc_id,
-                    stage,
-                    run_id,
-                    status,
-                    (errors or {}).get(stage),
-                ),
-            )
+        conn.execute(
+            "INSERT OR IGNORE INTO documents "
+            "(doc_id, file_name, title, page_count, status, created_at, current_job_id) "
+            "VALUES (?, ?, ?, 1, 'pending', '2026-01-01 00:00:00', ?)",
+            (doc_id, f"{doc_id}.pdf", doc_id, job_id),
+        )
+        conn.execute(
+            "INSERT INTO jobs "
+            "(id, doc_id, file_path, start_stage, stage, status, error, created_at, updated_at) "
+            "VALUES (?, ?, 'doc.pdf', 'extract', ?, ?, ?, 1, 1)",
+            (job_id, doc_id, current, status, (errors or {}).get(current)),
+        )
 
 
 def test_run_capabilities_expose_failure_reason_and_active_runs(
     app_client: TestClient, tmp_library: Path
 ) -> None:
-    """The agent can diagnose a failed run and find in-flight runs.
+    """The agent can diagnose a failed attempt and find in-flight ones.
 
     ``runs(action=get)`` without the stage error leaves the model told to
     "inspect the failed stage" with nothing to inspect; ``runs(action=list)``
-    is how a resumed session discovers a run whose completion notice it never
-    saw.
+    is how a resumed session discovers an attempt whose completion notice it
+    never saw.
     """
     _seed_run(
         tmp_library,
-        "run-active",
-        doc_id="a" * 64,
+        "a" * 64,
         stages={"extract": "done", "markdown": "pending"},
     )
     _seed_run(
         tmp_library,
-        "run-failed",
-        doc_id="b" * 64,
+        "b" * 64,
         stages={"extract": "failed", "markdown": "failed"},
         errors={"extract": "layout model missing"},
     )
 
     failed = app_client.post(
-        "/api/v1/capabilities/runs", json={"action": "get", "run_id": "run-failed"}
+        "/api/v1/capabilities/runs", json={"action": "get", "doc_id": "b" * 64}
     )
     assert failed.status_code == 200
     failed_data = failed.json()["data"]
+    assert failed_data["job_id"] == "b" * 8 + "-job"
     assert failed_data["status"] == "failed"
     extract = next(node for node in failed_data["nodes"] if node["stage"] == "extract")
     assert extract["error"] == "layout model missing"
@@ -857,17 +966,21 @@ def test_run_capabilities_expose_failure_reason_and_active_runs(
     active = app_client.post("/api/v1/capabilities/runs", json={"action": "list"})
     assert active.status_code == 200
     items = active.json()["data"]["items"]
-    assert [item["run_id"] for item in items] == ["run-active"]
+    assert [item["doc_id"] for item in items] == ["a" * 64]
+    assert items[0]["job_id"] == "a" * 8 + "-job"
     assert items[0]["status"] == "pending"
-    assert items[0]["short_id"] == "a" * 12
-    assert {node["stage"] for node in items[0]["nodes"]} == {"extract", "markdown"}
+    assert {node["stage"] for node in items[0]["nodes"]} == {
+        "extract",
+        "markdown",
+        "patent",
+    }
 
     all_runs = app_client.post(
         "/api/v1/capabilities/runs", json={"action": "list", "status": "all"}
     )
-    assert {item["run_id"] for item in all_runs.json()["data"]["items"]} == {
-        "run-active",
-        "run-failed",
+    assert {item["doc_id"] for item in all_runs.json()["data"]["items"]} == {
+        "a" * 64,
+        "b" * 64,
     }
 
 

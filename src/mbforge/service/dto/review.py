@@ -15,12 +15,50 @@ ReviewKind = Literal[
     "review_required",
     "unparsable_smiles",
     "missing_evidence",
-    "ambiguous_coref",
+    "ambiguous_label",
     "smiles_correction",
     "ai_review",
     "designation_unbound",
+    "table_cell_ocr",
 ]
 ReviewAction = Literal["confirm", "reject", "reopen"]
+
+
+class ReviewDecisionRequest(BaseModel):
+    """One human confirm/reject submitted from the review center."""
+
+    kind: ReviewKind
+    item_id: str = Field(..., min_length=1, max_length=128)
+    action: Literal["confirm", "reject"]
+    reason: str = Field("", max_length=500)
+    choice: str | None = Field(
+        None,
+        max_length=500,
+        description=(
+            "The reviewer's pick where the item offers one: the compound "
+            "identifier for ambiguous_label, the SMILES for smiles_correction, "
+            "a candidate mol_id for designation_unbound."
+        ),
+    )
+
+
+class ReviewNecessity(BaseModel):
+    """Why a queue item exists, framed by its effect on SAR output.
+
+    ``blocking`` means an SAR row/link stays missing or wrong until a person
+    decides; ``quality`` means the decision can correct an existing SAR fact;
+    ``record_only`` means the decision does not mechanically change SAR data.
+    """
+
+    level: Literal["blocking", "quality", "record_only"]
+    reason: str
+    sar_effect: Literal[
+        "missing_structure_activity_pair",
+        "missing_or_wrong_pair",
+        "possible_wrong_pair",
+        "missing_structure",
+        "no_direct_change",
+    ]
 
 
 class ReviewQueueItem(BaseModel):
@@ -37,6 +75,7 @@ class ReviewQueueItem(BaseModel):
     context_text: str | None = None
     status: str = "pending"
     payload: dict = Field(default_factory=dict)
+    necessity: ReviewNecessity | None = None
     created_at: str | None = None
     resolved_at: str | None = None
 
@@ -59,51 +98,10 @@ class ReviewStatsResponse(BaseModel):
     pending: int = 0
 
 
-class ReviewDecisionItem(BaseModel):
-    kind: str
-    id: str
-    # ambiguous_coref only: the reviewer-chosen compound identifier
-    choice: str | None = None
-    # Optional optimistic-concurrency hint: the revision the reviewer decided
-    # against, so a stale decision is refused instead of overwriting newer facts.
-    expected_revision: int | None = None
-
-
-class ReviewDecisionRequest(BaseModel):
-    library_root: str | None = None
-    items: list[ReviewDecisionItem] = Field(..., min_length=1, max_length=500)
-    action: ReviewAction
-    reason: str = ""
-
-
 class ReviewDecisionResponse(BaseModel):
     updated: int = 0
     skipped: int = 0
     results: list[dict] = Field(default_factory=list)
-
-
-class ReviewClearRequest(BaseModel):
-    library_root: str | None = None
-
-
-class ReviewClearResponse(BaseModel):
-    deleted_items: int = 0
-
-
-class ReviewFilterDecisionRequest(BaseModel):
-    """Batch decision over the pending queue, filtered server-side.
-
-    ``target_kind`` narrows AI proposals by what they point at: ``evidence``
-    approves every text-level proposal, and ``doc_id`` scopes one patent.
-    """
-
-    library_root: str | None = None
-    kind: str | None = Field(default=None, max_length=40)
-    doc_id: str | None = Field(default=None, max_length=128)
-    target_kind: str | None = Field(default=None, max_length=40)
-    action: ReviewAction
-    reason: str = Field(default="", max_length=500)
-    limit: int = Field(default=200, ge=1, le=500)
 
 
 class ReviewHistoryResponse(BaseModel):

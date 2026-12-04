@@ -9,8 +9,8 @@ Module map:
 - ``normalization`` — SMILES validation, canonicalization, deduplication.
 - ``structure_role`` — concrete molecule vs Markush part.
 - ``correction`` — context-based correction of likely misreads.
-- ``label_recovery`` — MS-guided recovery of missing compound labels.
-- ``label_normalization`` — deterministic coref label cleanup.
+- ``drawing_labels`` — one decision point for a drawing's printed designation.
+- ``label_normalization`` — deterministic labels label cleanup.
 - ``formula_normalization`` — deterministic patent formula cleanup.
 """
 

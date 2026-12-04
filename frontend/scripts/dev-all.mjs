@@ -31,12 +31,13 @@ const developmentEnv = {
   MBFORGE_BACKEND_PORT: String(backendPort),
   MBFORGE_FRONTEND_HOST: host,
   MBFORGE_FRONTEND_PORT: String(frontendPort),
+  MBFORGE_AGENT: process.env.MBFORGE_AGENT ?? 'on',
 }
 
 const { result } = concurrently(
   [
     {
-      command: 'uv run python -m mbforge --reload --no-browser --replace-existing',
+      command: 'uv run python -m mbforge --no-browser --replace-existing',
       cwd: repositoryRoot,
       env: developmentEnv,
       name: 'backend',

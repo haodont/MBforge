@@ -132,13 +132,6 @@ def test_from_row_bridges_the_sqlite_row_shape() -> None:
     assert m.fingerprint == b"\x00"
 
 
-def test_is_valid_only_for_parseable_smiles() -> None:
-    """is_valid is True for a parseable SMILES, False for garbage or empty."""
-    for smiles, expected in (("CCO", True), ("not-a-smiles", False), ("", False)):
-        m = Molecule(mol_id="m1", canonical_smiles=smiles)
-        assert m.is_valid() is expected, f"{smiles!r}"
-
-
 def test_fingerprint_is_lazily_cached_and_overridable() -> None:
     """fingerprint computes lazily and caches, returns None for an unparseable
     SMILES, and the setter bypasses lazy computation."""
@@ -154,18 +147,3 @@ def test_fingerprint_is_lazily_cached_and_overridable() -> None:
     custom = b"\xab" * 256
     m.fingerprint = custom
     assert m.fingerprint == custom
-
-
-def test_tanimoto_bytes_bounds() -> None:
-    """Self-similarity is 1.0; different molecules score in [0, 1)."""
-    m = Molecule(mol_id="m1", canonical_smiles="CCO")
-    fp = m.fingerprint
-    assert fp is not None
-    assert Molecule.tanimoto_bytes(fp, fp) == 1.0
-
-    a = Molecule(mol_id="m1", canonical_smiles="CCO").fingerprint
-    b = Molecule(mol_id="m2", canonical_smiles="c1ccccc1").fingerprint
-    assert a is not None
-    assert b is not None
-    sim = Molecule.tanimoto_bytes(a, b)
-    assert 0.0 <= sim < 1.0

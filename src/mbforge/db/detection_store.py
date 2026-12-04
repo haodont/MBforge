@@ -2,7 +2,8 @@
 
 This module owns only the cached detection rows: load/save per document and
 page, the cache counters, and clearing.  Molecule CRUD lives in
-``molecule_store``; candidate publication lives in ``molecule_candidates``.
+``db/molecules/catalog.py``; candidate publication lives in
+``molecule_candidates``.
 """
 
 from __future__ import annotations

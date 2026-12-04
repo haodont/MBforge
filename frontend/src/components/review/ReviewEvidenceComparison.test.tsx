@@ -24,6 +24,7 @@ const item: ReviewQueueItem = {
   context_text: null,
   status: 'pending',
   payload: {},
+  necessity: null,
   created_at: null,
   resolved_at: null,
 }

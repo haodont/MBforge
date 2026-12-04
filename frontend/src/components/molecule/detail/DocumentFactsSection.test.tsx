@@ -6,7 +6,6 @@ import type { PatentFactsArtifact } from '@/api/http/library'
 
 const facts: PatentFactsArtifact = {
   doc_id: 'doc-1',
-  run_id: 'run-1',
   sections: [],
   entries: [],
   names: [
@@ -72,7 +71,7 @@ vi.mock('@/api/query/hooks/useDocumentArtifacts', () => ({
 }))
 
 vi.mock('@/api/http/library', () => ({
-  resolveDocumentEvidenceBatch: vi.fn(() => Promise.resolve([])),
+  resolveDocumentEvidence: vi.fn(() => Promise.reject(new Error('not used'))),
 }))
 
 vi.mock('react-i18next', () => ({

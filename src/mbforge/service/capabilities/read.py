@@ -42,14 +42,12 @@ from mbforge.service.pipeline.layout.labels import kind_vocab
 from mbforge.service.pipeline.patent.sections import SECTION_KINDS
 from mbforge.service.ports import get_repositories
 from mbforge.service.use_cases.documents import source_evidence
-from mbforge.service.use_cases.documents.document_refs import short_doc_id
 from mbforge.service.use_cases.documents.library import LibraryStore
 from mbforge.service.use_cases.pipeline import ingest
 
 
 class DocumentMatch(BaseModel):
     doc_id: str
-    short_id: str
     title: str
     file_name: str
     page_count: int
@@ -58,12 +56,14 @@ class DocumentMatch(BaseModel):
 
 class ResolveDocumentInput(BaseModel):
     query: str = Field(
-        ...,
-        min_length=1,
+        "",
         max_length=512,
-        description="Title, file name, full doc_id, or a unique doc_id prefix.",
+        description=(
+            "Title, file name, or the 8-character doc_id. Leave empty to "
+            "list every document in the library."
+        ),
     )
-    limit: int = Field(5, ge=1, le=20, description="Maximum matches to return.")
+    limit: int = Field(5, ge=1, le=100, description="Maximum matches to return.")
 
 
 class ResolveDocumentOutput(BaseModel):
@@ -76,10 +76,6 @@ class GetDocumentInput(BaseModel):
 
 class GetDocumentOutput(BaseModel):
     doc_id: str
-    short_id: str = Field(
-        ...,
-        description="12-character display id; use it in prose, not for links.",
-    )
     title: str
     file_name: str = Field(
         ...,
@@ -108,7 +104,6 @@ class GetDocumentMarkdownInput(BaseModel):
 
 class GetDocumentMarkdownOutput(BaseModel):
     doc_id: str
-    short_id: str
     content: str
     offset: int
     next_offset: int | None
@@ -137,7 +132,6 @@ class DocumentReadInput(BaseModel):
 class DocumentReadOutput(BaseModel):
     part: Literal["info", "markdown"]
     doc_id: str
-    short_id: str
     title: str | None = None
     file_name: str | None = None
     page_count: int | None = None
@@ -180,16 +174,14 @@ class ListEvidenceOutput(BaseModel):
         ...,
         description="Canonical document id these evidence rows belong to.",
     )
-    short_id: str = Field(
-        ...,
-        description="12-character display id for the same document.",
-    )
     items: list[EvidenceItem]
 
 
 class GetRunInput(BaseModel):
-    run_id: str = Field(
-        ..., min_length=1, max_length=128, description="Pipeline run id."
+    doc_id: str = doc_id_field()
+    job_id: str | None = Field(
+        None,
+        description="Job id to read. Omit for the document's current job.",
     )
 
 
@@ -205,9 +197,8 @@ class RunNode(BaseModel):
 
 
 class GetRunOutput(BaseModel):
-    run_id: str
-    doc_id: str | None
-    short_id: str | None = None
+    doc_id: str
+    job_id: str
     status: str
     nodes: list[RunNode]
 
@@ -216,8 +207,8 @@ class ListRunsInput(BaseModel):
     status: Literal["active", "all"] = Field(
         "active",
         description=(
-            "`active` returns runs that have not reached a terminal outcome; "
-            "`all` returns recent runs including finished ones."
+            "`active` returns documents whose current generation has not "
+            "reached a terminal outcome; `all` also returns finished ones."
         ),
     )
     doc_id: str = Field(
@@ -225,16 +216,15 @@ class ListRunsInput(BaseModel):
         max_length=128,
         description=f"{DOC_ID_DESCRIPTION} Empty means every document.",
     )
-    limit: int = Field(20, ge=1, le=50, description="Maximum runs to return.")
+    limit: int = Field(20, ge=1, le=50, description="Maximum documents to return.")
 
 
 class RunSummary(BaseModel):
-    run_id: str
-    doc_id: str | None
-    short_id: str | None = None
+    doc_id: str
+    job_id: str
     status: str
-    created_at: str | None = None
-    updated_at: str | None = None
+    created_at: str | int | None = None
+    updated_at: str | int | None = None
     nodes: list[RunNode]
 
 
@@ -244,9 +234,8 @@ class ListRunsOutput(BaseModel):
 
 class RunsGetAction(BaseModel):
     action: Literal["get"]
-    run_id: str = Field(
-        ..., min_length=1, max_length=128, description="Pipeline run id."
-    )
+    doc_id: str = doc_id_field()
+    job_id: str | None = Field(None, description="Job id; omit for the current job.")
 
 
 class RunsListAction(BaseModel):
@@ -254,8 +243,8 @@ class RunsListAction(BaseModel):
     status: Literal["active", "all"] = Field(
         "active",
         description=(
-            "`active` returns runs that have not reached a terminal outcome; "
-            "`all` returns recent runs including finished ones."
+            "`active` returns documents whose current generation has not "
+            "reached a terminal outcome; `all` also returns finished ones."
         ),
     )
     doc_id: str = Field(
@@ -263,7 +252,7 @@ class RunsListAction(BaseModel):
         max_length=128,
         description=f"{DOC_ID_DESCRIPTION} Empty means every document.",
     )
-    limit: int = Field(20, ge=1, le=50, description="Maximum runs to return.")
+    limit: int = Field(20, ge=1, le=50, description="Maximum documents to return.")
 
 
 RunsAction = Annotated[RunsGetAction | RunsListAction, Field(discriminator="action")]
@@ -272,10 +261,10 @@ RunsAction = Annotated[RunsGetAction | RunsListAction, Field(discriminator="acti
 class RunsInput(RootModel[RunsAction]):
     """One tool, two actions, each declaring its own parameters.
 
-    `get` needs a ``run_id`` and `list` does not, so the discriminator makes a
-    missing id a schema error instead of a runtime guess. The published schema
-    keeps ``type: object`` at its root because agent tool parameters require an
-    object root.
+    `get` needs a ``doc_id`` (plus an optional generation) and `list` does not,
+    so the discriminator makes a missing id a schema error instead of a runtime
+    guess. The published schema keeps ``type: object`` at its root because
+    agent tool parameters require an object root.
     """
 
     @classmethod
@@ -287,9 +276,8 @@ class RunsInput(RootModel[RunsAction]):
 
 class RunsOutput(BaseModel):
     action: Literal["get", "list"]
-    run_id: str | None = None
     doc_id: str | None = None
-    short_id: str | None = None
+    job_id: str | None = None
     status: str | None = None
     nodes: list[RunNode] = Field(default_factory=list)
     items: list[RunSummary] = Field(default_factory=list)
@@ -317,7 +305,7 @@ class GetWorkerStatusOutput(BaseModel):
     )
 
 
-#: Failure text is a preview; the full message stays in ``ingest_logs``.
+#: Failure text is a preview; the full message stays in ``job_logs``.
 _ERROR_PREVIEW_CHARS = 600
 
 
@@ -344,7 +332,6 @@ class SearchEvidenceInput(BaseModel):
 class EvidenceMatch(BaseModel):
     evidence_id: str
     doc_id: str
-    short_id: str
     page: int
     kind: str
     title: str
@@ -386,12 +373,17 @@ async def resolve_document(
 ) -> CapabilityResult:
     def _search() -> list[dict[str, Any]]:
         store = LibraryStore.get(context.library_root)
-        exact = store.load_document(request.query)
-        documents = (
-            [exact]
-            if exact is not None
-            else store.search_documents(request.query, limit=request.limit + 1)
-        )
+        if not request.query.strip():
+            # No query is a listing request: every document, so an agent never
+            # has to guess title prefixes to discover what the library holds.
+            documents = store.list_documents()
+        else:
+            exact = store.load_document(request.query)
+            documents = (
+                [exact]
+                if exact is not None
+                else store.search_documents(request.query, limit=request.limit + 1)
+            )
         return [document.to_dict() for document in documents]
 
     rows = await asyncio.to_thread(_search)
@@ -401,7 +393,6 @@ async def resolve_document(
             matches=[
                 DocumentMatch(
                     **row,
-                    short_id=short_doc_id(str(row["doc_id"])),
                 )
                 for row in rows[: request.limit]
             ]
@@ -420,7 +411,6 @@ async def get_document(
 
     layout = LibraryLayout(context.library_root)
     payload = document.to_dict()
-    payload["short_id"] = short_doc_id(document.doc_id)
     payload["has_markdown"] = layout.document_md(request.doc_id).is_file()
     payload["has_patent_facts"] = (
         layout.storage_dir(request.doc_id) / "patent_facts.json"
@@ -444,7 +434,6 @@ async def get_document_markdown(
     return CapabilityResult(
         data=GetDocumentMarkdownOutput(
             doc_id=request.doc_id,
-            short_id=short_doc_id(request.doc_id),
             content=chunk,
             offset=request.offset,
             next_offset=next_offset,
@@ -513,7 +502,6 @@ async def list_evidence(
     return CapabilityResult(
         data=ListEvidenceOutput(
             doc_id=request.doc_id,
-            short_id=short_doc_id(request.doc_id),
             items=[EvidenceItem(**record.to_dict()) for record in page],
         ),
         truncated=next_offset is not None,
@@ -522,21 +510,44 @@ async def list_evidence(
 
 
 async def get_run(context: CapabilityContext, request: GetRunInput) -> CapabilityResult:
-    rows = await ingest.list_run_tasks(context.library_root, request.run_id)
+    job_id = request.job_id
+    if job_id is None:
+        job_id = await asyncio.to_thread(
+            ingest.current_job_id, context.library_root, request.doc_id
+        )
+    rows = await ingest.list_doc_tasks(context.library_root, request.doc_id, job_id)
     if not rows:
-        raise NotFoundError("run not found", detail=request.run_id)
+        raise NotFoundError(
+            "document pipeline not found",
+            detail=f"{request.doc_id} job {job_id}",
+        )
 
     status = await asyncio.to_thread(
-        ingest.fetch_run_status, context.library_root, request.run_id
+        ingest.fetch_doc_status, context.library_root, request.doc_id, job_id
     )
-    doc_id = rows[0].get("doc_id")
+    run = rows[0]
+    status_map = {
+        "success": "done",
+        "running": "processing",
+        "error": "failed",
+        "pending": "pending",
+    }
+    error = str(run.get("error") or "")[:_ERROR_PREVIEW_CHARS] or None
+    nodes = [
+        RunNode(
+            stage=stage,
+            status=status_map.get(value, value),
+            updated_at=str(run.get("updated_at") or ""),
+            error=error if value == "error" else None,
+        )
+        for stage, value in (run.get("stage_statuses") or {}).items()
+    ]
     return CapabilityResult(
         data=GetRunOutput(
-            run_id=request.run_id,
-            doc_id=doc_id,
-            short_id=short_doc_id(str(doc_id)) if doc_id else None,
+            doc_id=request.doc_id,
+            job_id=str(job_id),
             status=status or "unknown",
-            nodes=[_run_node(row) for row in rows],
+            nodes=nodes,
         )
     )
 
@@ -554,11 +565,8 @@ async def list_runs(
         data=ListRunsOutput(
             items=[
                 RunSummary(
-                    run_id=str(row["run_id"]),
-                    doc_id=row.get("doc_id"),
-                    short_id=(
-                        short_doc_id(str(row["doc_id"])) if row.get("doc_id") else None
-                    ),
+                    doc_id=str(row["doc_id"]),
+                    job_id=str(row["job_id"]),
                     status=str(row.get("status") or "unknown"),
                     created_at=row.get("created_at"),
                     updated_at=row.get("updated_at"),
@@ -571,10 +579,13 @@ async def list_runs(
 
 
 async def runs(context: CapabilityContext, request: RunsInput) -> CapabilityResult:
-    """Dispatch a single-run read and the run list through one tool."""
+    """Dispatch a single-document read and the pipeline list through one tool."""
     action = request.root
     if isinstance(action, RunsGetAction):
-        result = await get_run(context, GetRunInput(run_id=action.run_id))
+        result = await get_run(
+            context,
+            GetRunInput(doc_id=action.doc_id, job_id=action.job_id),
+        )
         return CapabilityResult(
             data=RunsOutput(action="get", **result.data.model_dump())
         )
@@ -619,12 +630,7 @@ async def search_evidence(
     truncated = len(rows) > request.limit
     page = rows[: request.limit]
     return CapabilityResult(
-        data=SearchEvidenceOutput(
-            items=[
-                EvidenceMatch(**row, short_id=short_doc_id(str(row["doc_id"])))
-                for row in page
-            ]
-        ),
+        data=SearchEvidenceOutput(items=[EvidenceMatch(**row) for row in page]),
         truncated=truncated,
         next_offset=request.offset + request.limit if truncated else None,
     )
@@ -664,9 +670,11 @@ register(
         name="resolve_document",
         description=(
             "Find library documents by exact doc_id or by title/file-name "
-            "substring. Each match carries a short_id — the first 12 hex "
-            "characters of its doc_id — which every other capability accepts "
-            "in place of the full doc_id, as do the exact title and file name."
+            "substring, or list every document when query is empty. Start "
+            "here: an empty query returns the whole library in one call "
+            "instead of probing title prefixes. Each match carries its "
+            "8-character doc_id, which every other capability also accepts, as "
+            "do the exact title and file name."
         ),
         input_model=ResolveDocumentInput,
         output_model=ResolveDocumentOutput,
@@ -740,10 +748,11 @@ register(
     Capability(
         name="runs",
         description=(
-            "Read pipeline runs. action=get returns one run's aggregated status "
-            "and stage nodes (each with updated_at and, after a failure, the "
-            "stage error); action=list returns runs newest first, defaulting to "
-            "pending/processing/blocked, so call it after resuming a session or "
+            "Read document pipeline state. action=get returns one document's "
+            "current (or requested) generation, its aggregated status and stage "
+            "nodes (each with updated_at and, after a failure, the stage error); "
+            "action=list returns documents newest first, defaulting to "
+            "pending/processing/finalizing, so call it after resuming a session or "
             "when asked what is running."
         ),
         input_model=RunsInput,

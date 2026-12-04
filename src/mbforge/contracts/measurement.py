@@ -32,7 +32,7 @@ DESIGNATION_UNBOUND_KIND = "designation_unbound"
 ReviewStatus = Literal["pending", "accepted", "rejected"]
 
 #: How an attribution was produced. ``agent`` is the agent's own adjudication,
-#: written through ``assign_attribution``; a human link outranks it.
+#: written through ``assign_attributions``; a human link outranks it.
 AttributionMethod = Literal["rule", "model", "human", "agent"]
 
 #: Linking lifecycle carried over from the Patent stage
@@ -89,7 +89,6 @@ class MeasurementRecord(BaseModel):
     evidence_grade: EvidenceGrade = "measured"
     review_status: ReviewStatus = "pending"
     linking_status: LinkingStatus = "pending"
-    run_id: str | None = None
 
 
 class MeasurementAttribution(BaseModel):
@@ -165,13 +164,31 @@ UnattributedReason = Literal[
 ]
 
 
+class DocumentMeasurementStats(BaseModel):
+    """One document's slice of a library-wide coverage read.
+
+    ``unattributed_by_reason`` uses the same classifier as the top-level
+    ``MeasurementDatasetStats`` so an agent can name the documents that carry
+    recoverable gaps without re-reading every document's dataset.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    total: int = 0
+    attributed: int = 0
+    unattributed: int = 0
+    attached_to_a_designation: int = 0
+    unattributed_by_reason: dict[str, int] = Field(default_factory=dict)
+
+
 class MeasurementDatasetStats(BaseModel):
     """Counts that make coverage measurable instead of guessed.
 
     ``attributed`` is what SAR and compute work require; ``total`` is what the
     document actually printed. ``unattributed_by_reason`` splits the gap so a
     consumer can tell "the source has no structure" apart from "we failed to
-    bind a structure we did detect".
+    bind a structure we did detect". A library-wide read also fills
+    ``by_document`` so one call can say where the gaps are.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -183,6 +200,7 @@ class MeasurementDatasetStats(BaseModel):
     attached_to_a_designation: int = 0
     """Readings that name a printed designation, whether or not it has a structure."""
     unattributed_by_reason: dict[str, int] = Field(default_factory=dict)
+    by_document: dict[str, DocumentMeasurementStats] = Field(default_factory=dict)
     by_target: dict[str, int] = Field(default_factory=dict)
     by_assay: dict[str, int] = Field(default_factory=dict)
 
@@ -190,6 +208,7 @@ class MeasurementDatasetStats(BaseModel):
 __all__ = [
     "DESIGNATION_UNBOUND_KIND",
     "AttributionMethod",
+    "DocumentMeasurementStats",
     "EvidenceGrade",
     "LinkingStatus",
     "MeasurementAttribution",

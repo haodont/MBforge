@@ -125,7 +125,7 @@ behavior is to abstain, not to invent a section from a table header.
 | `化合物7`, `Compound 7` | `7` | A compound designation |
 | Table header `实施例编号`, cell `29` | `@example:29` | Header declares the key space |
 | Table header `化合物编号`, cell `实施例 29` | `@example:29` | The printed prefix overrides the header (`CN120943813A` p94) |
-| `E02`, `E020` | example / internal code | `E02` is an example token; `E020` is an internal code; declare per document |
+| `E02`, `E020` | `e_series` compound key | `E\d+` is a compound token (`domain/patent.py`), normalized to `e_series` reference type; only explicit `Example E02` / `实施例E02` enters `@example:`. Existing user space per document is a separate concern |
 | `化合物4-P2 or 4-P4` | ambiguous | Two compounds in one label; do not choose one silently |
 
 ## 3. Label ↔ structure adjacency
@@ -209,9 +209,11 @@ The metric row and the target row must be joined before the data rows are read.
 ```
 
 The OCR text has a blank second label; the page image shows `5` and `6`. The
-`6` was dropped. A blank label cell inherits a designation only within the same
-column and only when the layout shows a span; a dropped label is an OCR issue,
-not an empty cell.
+`6` was dropped. A blank Markdown label is **not** an inherited span: the rules
+report it with `activity_cells_unattributed` and publish the readable rows. The
+one exception is a **transposed table**, where a designation in the column
+header attributes the values beneath it (`tables.py:665-678` `_column_reference`).
+A dropped label is an OCR issue, not an empty cell.
 
 ### 4.5 Structure-column tables
 
@@ -328,8 +330,12 @@ Two language facts matter:
 
 ### Verification
 
-- `table_complete` is fail-closed: every non-empty value cell must be attributed,
-  or the table is refused.
+- `table_complete` is fail-closed **per declared cell**: every cell that names
+  a compound and prints one value must become a record (`expected > 0`,
+  `expected == len(records)`, `unreadable == 0` — `tables.py:730-748`), or the
+  table is refused with `complex_activity_table`. A cell with no designation or
+  two merged values is reported with `activity_cells_unattributed` and does not
+  withhold the readable rows.
 - `ND` is missing, not zero; `±` is ambiguous, not `+`. The table parser excludes
   `ND`/`NA`/`NT` from the completeness count and publishes no measurement for
   that cell; it is not an inactivity rank.

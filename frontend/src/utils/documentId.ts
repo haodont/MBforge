@@ -1,20 +1,19 @@
-/** Length of the doc_id prefix shown to people. */
-export const DOC_ID_DISPLAY_LENGTH = 12
+/** Length of the legacy full-digest doc id. */
+const LEGACY_DOC_ID_LENGTH = 64
 
 /**
- * Show a content-addressed doc_id as its short, quotable prefix.
+ * Show a doc_id as its quotable form.
  *
- * The full SHA-256 stays the stored key; this is display only. The backend
- * accepts any unique prefix of 8+ hex characters, so a 12-character form is
- * always resolvable unless two documents collide in those 12 characters.
+ * New documents are identified by the first eight hex characters of their
+ * content hash, so the id is already short. A library created before that
+ * change stores the full 64-character digest; it is displayed by its first
+ * eight characters while the stored value keeps resolving.
  */
 export function shortDocId(docId: string): string {
-  return docId.length > DOC_ID_DISPLAY_LENGTH
-    ? docId.slice(0, DOC_ID_DISPLAY_LENGTH)
-    : docId
+  return docId.length === LEGACY_DOC_ID_LENGTH ? docId.slice(0, 8) : docId
 }
 
-/** The human label for a document: its title, or the short doc_id. */
+/** The human label for a document: its title, or the doc_id. */
 export function documentLabel(document: {
   doc_id: string
   title?: string

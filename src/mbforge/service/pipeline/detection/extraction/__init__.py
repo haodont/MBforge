@@ -17,6 +17,7 @@ from mbforge.service.pipeline.detection.extraction.config import (
     load_extraction_config,
 )
 from mbforge.service.pipeline.detection.extraction.coordinator import (
+    extract_document_from_pdf,
     extract_molecules_from_pdf,
     extract_molecules_from_pdf_async,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "ExtractionConfig",
     "RenderedPage",
     "clamp_molparser_batch_size",
+    "extract_document_from_pdf",
     "extract_molecules_from_pdf",
     "extract_molecules_from_pdf_async",
     "load_extraction_config",

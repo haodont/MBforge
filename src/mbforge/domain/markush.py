@@ -1,6 +1,6 @@
 """Markush pattern parsing and coverage checking.
 
-Self-contained coref computation for a Markush scaffold:
+Self-contained labels computation for a Markush scaffold:
 
 - :func:`parse_markush` parses an E-SMILES / R-group SMILES into the core
   scaffold, its explicit attachment sites and free-form R-group definitions.
@@ -217,6 +217,101 @@ def _strip_attachment_atoms(query_mol: Chem.Mol, atom_map_num: int) -> Chem.Mol 
     return rwmol.GetMol()
 
 
+def _build_query_pattern(core_mol: Chem.Mol) -> Chem.Mol | None:
+    # Markush SMILES with ``[*:N]`` are SMARTS-compatible. The atom-map
+    # numbers on the dummy atoms are stripped before matching so the
+    # pattern accepts any heavy atom at the attachment position rather
+    # than only the literal atom-map identity in the query.
+    pattern_kekule = _strip_dummy_atoms(core_mol, kekulize=True)
+    try:
+        pattern_smarts = Chem.MolToSmiles(
+            pattern_kekule, kekuleSmiles=True, isomericSmiles=True
+        )
+        return Chem.MolFromSmarts(pattern_smarts)
+    except Exception:  # noqa: BLE001 - RDKit SMARTS build raises boost errors; treat as no pattern
+        return None
+
+
+def _kekulized_query(query_mol: Chem.Mol) -> Chem.Mol:
+    # Kekulize the query too so the matcher is on equal footing.
+    query_kekule = Chem.Mol(query_mol)
+    try:
+        Chem.Kekulize(query_kekule)
+    except Exception:  # noqa: BLE001 - kekulization failure falls back to the original mol
+        return Chem.Mol(query_mol)
+    return query_kekule
+
+
+def _site_result(
+    query_mol: Chem.Mol,
+    site: MarkushSite,
+    r_groups: list[MarkushRGroupDefinition],
+) -> SiteResult:
+    # Build a label-to-substituent map by stripping each attachment
+    # atom from a fresh query copy and re-serializing.
+    residue = _strip_attachment_atoms(query_mol, site.atom_map_num)
+    sub_smiles = Chem.MolToSmiles(residue) if residue is not None else None
+    definition = next(
+        (r.definition for r in r_groups if r.label == site.site_label),
+        "",
+    )
+    if sub_smiles is None:
+        return SiteResult(
+            site_label=site.site_label,
+            atom_map_num=site.atom_map_num,
+            query_substituent=None,
+            definition=definition,
+            judgment="unknown",
+            reason="attachment atom not present in query SMILES",
+        )
+    # Heuristic: a trivial substituent (``[H]`` / single atom / very
+    # short SMILES) is treated as within_scope regardless of
+    # definition, because R-group definitions like "H or C1-6
+    # alkyl" explicitly include the hydrogen case. A non-trivial
+    # substituent with a textual definition stays ``unknown`` until
+    # the caller (UI) confirms against the textual rule; without a
+    # definition we treat it as ``unknown`` so the human stays in
+    # the loop.
+    is_trivial = sub_smiles in {"[H]", "[*]"} or len(sub_smiles) <= 4
+    query_is_markush = "*" in sub_smiles
+    if is_trivial or query_is_markush:
+        judgment: SiteJudgment = "within_scope"
+        if query_is_markush:
+            reason = "query is itself a Markush pattern (no substitution)"
+        else:
+            reason = "trivial substituent (H / single-atom)"
+        confidence = 0.9
+    elif definition:
+        judgment = "unknown"
+        reason = f"definition present ({definition!r}); confirm against textual rules"
+        confidence = 0.5
+    else:
+        judgment = "unknown"
+        reason = "non-trivial substituent without a textual definition"
+        confidence = 0.5
+    return SiteResult(
+        site_label=site.site_label,
+        atom_map_num=site.atom_map_num,
+        query_substituent=sub_smiles,
+        definition=definition,
+        judgment=judgment,
+        reason=reason,
+        confidence=confidence,
+    )
+
+
+def _aggregate_match_level(judgments: list[SiteJudgment]) -> MatchLevel:
+    if all(j == "within_scope" for j in judgments):
+        return "full"
+    if any(j == "outside_scope" for j in judgments) or any(
+        j == "within_scope" for j in judgments
+    ):
+        return "partial"
+    if any(j == "unknown" for j in judgments):
+        return "unknown"
+    return "scaffold_only"
+
+
 def check_markush_coverage(
     parsed: ParsedMarkush,
     query_smiles: str,
@@ -253,28 +348,11 @@ def check_markush_coverage(
     if not parsed.sites:
         details.append("Markush pattern has no explicit attachment sites")
         return "unknown", [], details, 0.0
-
-    # Markush SMILES with ``[*:N]`` are SMARTS-compatible. The atom-map
-    # numbers on the dummy atoms are stripped before matching so the
-    # pattern accepts any heavy atom at the attachment position rather
-    # than only the literal atom-map identity in the query.
-    pattern_kekule = _strip_dummy_atoms(core_mol, kekulize=True)
-    try:
-        pattern_smarts = Chem.MolToSmiles(
-            pattern_kekule, kekuleSmiles=True, isomericSmiles=True
-        )
-        query_pattern = Chem.MolFromSmarts(pattern_smarts)
-    except Exception:
-        query_pattern = None
+    query_pattern = _build_query_pattern(core_mol)
     if query_pattern is None:
         details.append("failed to build SMARTS pattern from core")
         return "unknown", [], details, 0.0
-    # Kekulize the query too so the matcher is on equal footing.
-    query_kekule = Chem.Mol(query_mol)
-    try:
-        Chem.Kekulize(query_kekule)
-    except Exception:
-        query_kekule = Chem.Mol(query_mol)
+    query_kekule = _kekulized_query(query_mol)
     matched = query_kekule.GetSubstructMatch(query_pattern)
     if not matched:
         details.append("query does not contain the Markush core")
@@ -282,80 +360,11 @@ def check_markush_coverage(
     core_atoms = query_kekule.GetNumHeavyAtoms()
     core_overlap_ratio = 1.0 if core_atoms else 0.0
     details.append(f"core matched ({core_atoms} atoms)")
-
-    # Build a label-to-substituent map by stripping each attachment
-    # atom from a fresh query copy and re-serializing.
     for site in parsed.sites:
-        residue = _strip_attachment_atoms(query_mol, site.atom_map_num)
-        sub_smiles = Chem.MolToSmiles(residue) if residue is not None else None
-        definition = next(
-            (r.definition for r in parsed.r_groups if r.label == site.site_label),
-            "",
-        )
-        if sub_smiles is None:
-            site_results.append(
-                SiteResult(
-                    site_label=site.site_label,
-                    atom_map_num=site.atom_map_num,
-                    query_substituent=None,
-                    definition=definition,
-                    judgment="unknown",
-                    reason="attachment atom not present in query SMILES",
-                )
-            )
-            continue
-        # Heuristic: a trivial substituent (``[H]`` / single atom / very
-        # short SMILES) is treated as within_scope regardless of
-        # definition, because R-group definitions like "H or C1-6
-        # alkyl" explicitly include the hydrogen case. A non-trivial
-        # substituent with a textual definition stays ``unknown`` until
-        # the caller (UI) confirms against the textual rule; without a
-        # definition we treat it as ``unknown`` so the human stays in
-        # the loop.
-        is_trivial = sub_smiles in {"[H]", "[*]"} or len(sub_smiles) <= 4
-        query_is_markush = "*" in sub_smiles
-        if is_trivial or query_is_markush:
-            judgment: SiteJudgment = "within_scope"
-            if query_is_markush:
-                reason = "query is itself a Markush pattern (no substitution)"
-            else:
-                reason = "trivial substituent (H / single-atom)"
-            confidence = 0.9
-        elif definition:
-            judgment = "unknown"
-            reason = (
-                f"definition present ({definition!r}); confirm against textual rules"
-            )
-            confidence = 0.5
-        else:
-            judgment = "unknown"
-            reason = "non-trivial substituent without a textual definition"
-            confidence = 0.5
-        site_results.append(
-            SiteResult(
-                site_label=site.site_label,
-                atom_map_num=site.atom_map_num,
-                query_substituent=sub_smiles,
-                definition=definition,
-                judgment=judgment,
-                reason=reason,
-                confidence=confidence,
-            )
-        )
-
+        site_results.append(_site_result(query_mol, site, parsed.r_groups))
     if not site_results:
         return "unknown", [], details, core_overlap_ratio
-    judgments = [s.judgment for s in site_results]
-    if all(j == "within_scope" for j in judgments):
-        match_level: MatchLevel = "full"
-    elif any(j == "outside_scope" for j in judgments) or any(
-        j == "within_scope" for j in judgments
-    ):
-        match_level = "partial"
-    elif any(j == "unknown" for j in judgments):
-        match_level = "unknown"
-    else:
-        match_level = "scaffold_only"
+    match_level = _aggregate_match_level([s.judgment for s in site_results])
     return match_level, site_results, details, core_overlap_ratio
 
 
@@ -371,7 +380,7 @@ def check_response(
         "success": True,
         "match_level": match_level,
         "core_overlap_ratio": core_overlap_ratio,
-        "matched_core_atoms": int(round(core_overlap_ratio * len(site_results))),
+        "matched_core_atoms": round(core_overlap_ratio * len(site_results)),
         "total_core_atoms": len(site_results),
         "r_group_results": [
             {

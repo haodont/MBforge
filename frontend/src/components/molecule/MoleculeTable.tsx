@@ -1,4 +1,4 @@
-import { useRef, useEffect, useCallback, memo } from 'react'
+import { useCallback, memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { MoleculeRecord } from '@/types'
 import type {
@@ -17,14 +17,9 @@ import './MoleculeTable.css'
 interface MoleculeTableProps {
   molecules: MoleculeRecord[]
   loading: boolean
-  selectedIds: Set<string>
   sort: MoleculeSort
   onSort: (field: MoleculeSortField) => void
-  onToggleSelect: (molId: string) => void
-  onSelectRange: (startId: string, endId: string) => void
   onRowClick: (mol: MoleculeRecord) => void
-  lastClickedId: string | null
-  setLastClickedId: (id: string | null) => void
 }
 
 const headers: { key: MoleculeSortField; label: string }[] = [
@@ -37,25 +32,13 @@ const headers: { key: MoleculeSortField; label: string }[] = [
 export default function MoleculeTable({
   molecules,
   loading,
-  selectedIds,
   sort,
   onSort,
-  onToggleSelect,
-  onSelectRange,
   onRowClick,
-  lastClickedId,
-  setLastClickedId,
 }: MoleculeTableProps) {
   const { t } = useTranslation()
   const appContext = useOptionalAppContext()
   const libraryRoot = appContext?.libraryRoot ?? ''
-  const lastClickedIdRef = useRef<string | null>(lastClickedId)
-
-  useEffect(() => {
-    lastClickedIdRef.current = lastClickedId
-  }, [lastClickedId])
-
-  const allSelected = molecules.length > 0 && molecules.every((m) => selectedIds.has(m.mol_id))
 
   const handleOpenSource = useCallback((event: React.MouseEvent, mol: MoleculeRecord) => {
     event.stopPropagation()
@@ -76,16 +59,6 @@ export default function MoleculeTable({
     })
   }, [appContext, libraryRoot])
 
-  const handleHeaderCheckboxChange = () => {
-    if (allSelected) {
-      molecules.forEach((m) => onToggleSelect(m.mol_id))
-    } else {
-      molecules.forEach((m) => {
-        if (!selectedIds.has(m.mol_id)) onToggleSelect(m.mol_id)
-      })
-    }
-  }
-
   if (loading) {
     return (
       <div style={{ padding: '16px 0' }}>
@@ -103,14 +76,6 @@ export default function MoleculeTable({
       <table className="molecule-table">
         <thead>
           <tr className="molecule-table-header-row">
-            <th className="molecule-table-checkbox-header" scope="col">
-              <input
-                type="checkbox"
-                checked={allSelected}
-                onChange={handleHeaderCheckboxChange}
-                aria-label="Select all molecules"
-              />
-            </th>
             {headers.map((h) => (
               <th
                 key={h.key}
@@ -141,12 +106,7 @@ export default function MoleculeTable({
             <MoleculeTableRow
               key={mol.mol_id}
               molecule={mol}
-              selected={selectedIds.has(mol.mol_id)}
-              lastClickedIdRef={lastClickedIdRef}
               onRowClick={onRowClick}
-              onToggleSelect={onToggleSelect}
-              onSelectRange={onSelectRange}
-              setLastClickedId={setLastClickedId}
               onOpenSource={handleOpenSource}
             />
           ))}
@@ -158,63 +118,22 @@ export default function MoleculeTable({
 
 interface MoleculeTableRowProps {
   molecule: MoleculeRecord
-  selected: boolean
-  lastClickedIdRef: React.RefObject<string | null>
   onRowClick: (mol: MoleculeRecord) => void
-  onToggleSelect: (molId: string) => void
-  onSelectRange: (startId: string, endId: string) => void
-  setLastClickedId: (id: string | null) => void
   onOpenSource: (event: React.MouseEvent, mol: MoleculeRecord) => void
 }
 
 const MoleculeTableRow = memo(function MoleculeTableRow({
   molecule,
-  selected,
-  lastClickedIdRef,
   onRowClick,
-  onToggleSelect,
-  onSelectRange,
-  setLastClickedId,
   onOpenSource,
 }: MoleculeTableRowProps) {
   const { t } = useTranslation()
-  const shiftKeyRef = useRef(false)
-
-  const handleCheckboxMouseDown = (e: React.MouseEvent<HTMLInputElement>) => {
-    shiftKeyRef.current = e.shiftKey
-  }
-
-  const handleCheckboxKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
-    shiftKeyRef.current = e.shiftKey
-  }
-
-  const handleCheckboxClick = (e: React.MouseEvent<HTMLInputElement>) => {
-    e.stopPropagation()
-  }
-
-  const handleCheckboxChange = () => {
-    if (shiftKeyRef.current && lastClickedIdRef.current) {
-      onSelectRange(lastClickedIdRef.current, molecule.mol_id)
-    } else {
-      onToggleSelect(molecule.mol_id)
-      setLastClickedId(molecule.mol_id)
-    }
-    shiftKeyRef.current = false
-  }
 
   const handleRowKeyDown = (e: React.KeyboardEvent<HTMLTableRowElement>) => {
     if ((e.target as HTMLElement).closest('input, button, select, textarea')) return
     if (e.key === 'Enter') {
       e.preventDefault()
       onRowClick(molecule)
-    } else if (e.key === ' ') {
-      e.preventDefault()
-      if (e.shiftKey && lastClickedIdRef.current) {
-        onSelectRange(lastClickedIdRef.current, molecule.mol_id)
-      } else {
-        onToggleSelect(molecule.mol_id)
-        setLastClickedId(molecule.mol_id)
-      }
     }
   }
 
@@ -223,19 +142,8 @@ const MoleculeTableRow = memo(function MoleculeTableRow({
       onClick={() => onRowClick(molecule)}
       onKeyDown={handleRowKeyDown}
       tabIndex={0}
-      className={`molecule-table-row ${selected ? 'selected' : ''}`}
+      className="molecule-table-row"
     >
-      <td className="molecule-table-checkbox-cell">
-        <input
-          type="checkbox"
-          checked={selected}
-          onMouseDown={handleCheckboxMouseDown}
-          onKeyDown={handleCheckboxKeyDown}
-          onClick={handleCheckboxClick}
-          onChange={handleCheckboxChange}
-          aria-label={`Select ${molecule.name || molecule.mol_id}`}
-        />
-      </td>
       <td className="molecule-table-cell">
         <div className="molecule-table-name">{molecule.name || molecule.mol_id}</div>
         <div className="molecule-table-esmiles">

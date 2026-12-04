@@ -39,7 +39,6 @@ class PipelineRuntime(Protocol):
         doc_id: str = "",
         *,
         stage: str | None = None,
-        run_id: str | None = None,
         task_id: str | None = None,
         on_progress: Any | None = None,
     ) -> Any: ...

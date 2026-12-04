@@ -89,10 +89,10 @@ def crop_table(
     """Crop one table region, padded in PDF points and clipped to the page."""
     pad = padding_pt * dpi / 72.0
     height, width = image.shape[:2]
-    x0 = max(0, int(round(float(bbox_px[0]) - pad)))
-    y0 = max(0, int(round(float(bbox_px[1]) - pad)))
-    x1 = min(width, int(round(float(bbox_px[2]) + pad)))
-    y1 = min(height, int(round(float(bbox_px[3]) + pad)))
+    x0 = max(0, round(float(bbox_px[0]) - pad))
+    y0 = max(0, round(float(bbox_px[1]) - pad))
+    x1 = min(width, round(float(bbox_px[2]) + pad))
+    y1 = min(height, round(float(bbox_px[3]) + pad))
     if x1 <= x0 or y1 <= y0:
         raise ValueError("empty table crop")
     return Image.fromarray(image[y0:y1, x0:x1])

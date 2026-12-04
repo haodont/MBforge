@@ -1,5 +1,6 @@
-// MoleculeTable usage test: row rendering + selection checkboxes + row click
-// forwarding, plus the status/activity indicators derived from the record.
+// MoleculeTable usage test: row rendering + row click forwarding, plus the
+// status/activity indicators derived from the record. Selection is gone with
+// the bulk write actions, so the table must not render a checkbox.
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import MoleculeTable from '../MoleculeTable'
@@ -30,14 +31,9 @@ const mockMolecules = [
 const defaultProps = {
   molecules: mockMolecules,
   loading: false,
-  selectedIds: new Set<string>(),
   sort: { field: 'name' as const, direction: 'asc' as const },
   onSort: vi.fn(),
-  onToggleSelect: vi.fn(),
-  onSelectRange: vi.fn(),
   onRowClick: vi.fn(),
-  lastClickedId: null,
-  setLastClickedId: vi.fn(),
 }
 
 describe('MoleculeTable', () => {
@@ -45,14 +41,12 @@ describe('MoleculeTable', () => {
     vi.clearAllMocks()
   })
 
-  it('renders molecule rows with selection and status/activity indicators', () => {
+  it('renders molecule rows with status/activity indicators and forwards row clicks', () => {
     const onRowClick = vi.fn()
     const view = render(<MoleculeTable {...defaultProps} onRowClick={onRowClick} />)
 
     expect(screen.getByText('A')).toBeInTheDocument()
-    const checkboxes = screen.getAllByRole('checkbox')
-    expect(checkboxes).toHaveLength(2)
-    expect(screen.getByRole('checkbox', { name: 'Select A' })).toBeInTheDocument()
+    expect(screen.queryByRole('checkbox')).toBeNull()
 
     fireEvent.click(screen.getByText('A'))
     expect(onRowClick).toHaveBeenCalledWith(mockMolecules[0])

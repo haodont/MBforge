@@ -71,7 +71,6 @@ def test_two_readings_of_one_structure_are_both_stored(tmp_library: Path) -> Non
     """One structure with two assays keeps both readings, not just the first."""
     artifact = PatentFactsArtifact(
         doc_id="doc-1",
-        run_id="run-1",
         entries=[
             {
                 "entry_id": "entry-1",
@@ -128,7 +127,6 @@ def test_reading_without_a_structure_is_stored_without_attribution(
     """The common case: a printed reading no structure owns is still stored."""
     artifact = PatentFactsArtifact(
         doc_id="doc-1",
-        run_id="run-1",
         entries=[{"entry_id": "entry-1", "doc_id": "doc-1", "label_key": "1"}],
         measurements=[
             _measurement("m-orphan", entry_id="entry-1", metric="IC50", value=60.7),
@@ -160,7 +158,6 @@ def test_republishing_replaces_readings_instead_of_duplicating(
     """A re-run rewrites the document's readings; it never accumulates them."""
     artifact = PatentFactsArtifact(
         doc_id="doc-1",
-        run_id="run-1",
         measurements=[_measurement("m-1", entry_id=None, metric="IC50", value=5.0)],
     )
     publish_document_facts(
@@ -186,7 +183,6 @@ def test_attribution_resolves_through_the_cited_entry(tmp_library: Path) -> None
     """A reading whose entry carries a structure attributes to that structure."""
     artifact = PatentFactsArtifact(
         doc_id="doc-1",
-        run_id="run-1",
         entries=[
             {
                 "entry_id": "entry-1",
@@ -226,9 +222,7 @@ def test_records_keep_every_reading_and_attributions_only_the_resolved() -> None
         {"entry_id": "entry-2", "entity_id": None},
     ]
 
-    records = measurement_records(
-        doc_id="doc-1", run_id="run-1", measurements=measurements
-    )
+    records = measurement_records(doc_id="doc-1", measurements=measurements)
     attributions = measurement_attributions(
         doc_id="doc-1",
         records=records,
@@ -250,13 +244,12 @@ def test_republishing_keeps_an_agent_adjudication(tmp_library: Path) -> None:
     its two agent-decided links on every re-run and they had to be written
     again.
     """
-    from mbforge.db.measurement_store import replace_document_measurements
-    from mbforge.db.molecule_store import create as create_molecule
+    from mbforge.db.measurements.writes import replace_document_measurements
+    from mbforge.db.molecules.catalog import create as create_molecule
 
     create_molecule(tmp_library, "CCO", "CCO", "CCO", "compound-1", "image")
     artifact = PatentFactsArtifact(
         doc_id="doc-1",
-        run_id="run-1",
         measurements=[_measurement("m-1", entry_id=None, metric="IC50", value=5.0)],
     )
     publish_document_facts(
@@ -290,3 +283,70 @@ def test_republishing_keeps_an_agent_adjudication(tmp_library: Path) -> None:
     replace_document_measurements(tmp_library, "doc-1", [])
     assert repositories.measurements.stats("doc-1").total == 0
     assert not repositories.measurements.attributions_for(["m-1"]).get("m-1")
+
+
+def test_a_republish_keeps_an_agent_adjudication_whose_reading_returns(
+    tmp_library: Path,
+) -> None:
+    """A re-published reading keeps the agent link made about it.
+
+    The publication deletes a document's readings and re-inserts the ones the
+    new run minted, in one transaction. A measurement id is a content hash, so
+    the same reading comes back under the same id and its link is re-attached;
+    a reading that does not come back drops its link rather than resurrecting
+    it. Nothing parks the links in a second table, so a cleared document leaves
+    nothing behind: once the readings are gone the links are gone with them.
+    """
+    from mbforge.db.molecules.catalog import create as create_molecule
+    from mbforge.db.sqlite.database import DatabaseManager
+
+    create_molecule(tmp_library, "CCO", "CCO", "CCO", "compound-1", "image")
+    artifact = PatentFactsArtifact(
+        doc_id="doc-1",
+        measurements=[_measurement("m-1", entry_id=None, metric="IC50", value=5.0)],
+    )
+    publish_document_facts(
+        tmp_library,
+        doc_id="doc-1",
+        artifact=artifact,
+        evidence_signature="sig-1",
+    )
+    repositories = get_repositories(str(tmp_library))
+    repositories.measurements.bind_attribution(
+        measurement_id="m-1",
+        mol_id="CCO",
+        doc_id="doc-1",
+        evidence_id="ev-1",
+        method="agent",
+        confidence=0.9,
+    )
+
+    # Re-publishing the same reading restores the link by measurement id.
+    publish_document_facts(
+        tmp_library,
+        doc_id="doc-1",
+        artifact=artifact,
+        evidence_signature="sig-2",
+    )
+    links = repositories.measurements.attributions_for(["m-1"])
+    assert [link["method"] for link in links["m-1"]] == ["agent"]
+
+    # A reading that no longer exists takes its link with it.
+    publish_document_facts(
+        tmp_library,
+        doc_id="doc-1",
+        artifact=PatentFactsArtifact(
+            doc_id="doc-1",
+            measurements=[_measurement("m-2", entry_id=None, metric="IC50", value=9.0)],
+        ),
+        evidence_signature="sig-3",
+    )
+    assert not repositories.measurements.attributions_for(["m-1"]).get("m-1")
+
+    # A pipeline clear drops readings and links together, leaving no parked row.
+    from mbforge.db.sqlite.molecule_index import delete_document_molecule_data
+
+    db = DatabaseManager.get(str(tmp_library))
+    with db.connection() as conn:
+        delete_document_molecule_data(conn, "doc-1")
+    assert not repositories.measurements.attributions_for(["m-2"]).get("m-2")

@@ -27,7 +27,9 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from mbforge.domain.evidence_kind import IMAGE, MOLECULE, UnknownKind, category_of
+from mbforge.foundation.chemistry import exact_mass
 from mbforge.foundation.logger import get_logger
+from mbforge.service.pipeline.patent.rules.characterization import mass_tolerance_da
 
 logger = get_logger(__name__)
 
@@ -79,8 +81,6 @@ _MS_VALUE = re.compile(
 )
 #: Monoisotopic proton mass; ``[M+H]+`` is the neutral mass plus this.
 _PROTON = 1.00728
-#: Tolerance for mass consistency; agreement does not establish identity.
-_MASS_TOLERANCE_DA = 0.6
 
 
 @dataclass(frozen=True)
@@ -235,20 +235,6 @@ def _mass_value(text: str) -> float | None:
         return None
 
 
-def _exact_mass(smiles: str) -> float | None:
-    if not smiles:
-        return None
-    try:
-        from rdkit import Chem, RDLogger
-        from rdkit.Chem import Descriptors
-
-        RDLogger.DisableLog("rdApp.*")
-        mol = Chem.MolFromSmiles(smiles)
-        return Descriptors.ExactMolWt(mol) if mol is not None else None
-    except Exception:  # noqa: BLE001 - a join must never break extraction
-        return None
-
-
 def _reading_designation(reading: Mapping[str, object]) -> str:
     """The designation a reading cites.
 
@@ -326,10 +312,10 @@ def pair_structure_activity(
         calculated = None
         verified = False
         if printed is not None:
-            base = _exact_mass(smiles)
+            base = exact_mass(smiles)
             if base is not None:
                 calculated = base + _PROTON
-                verified = abs(printed - calculated) <= _MASS_TOLERANCE_DA
+                verified = abs(printed - calculated) <= mass_tolerance_da()
         value, unit, metric = _reading_value(reading)
         pairs.append(
             StructureActivityPair(

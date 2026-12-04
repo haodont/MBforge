@@ -1,6 +1,6 @@
 """A caption naming several designations is a declared limitation, not a backlog item.
 
-Marks: ``mbforge.db.measurement_store.group_caption_designations`` and
+Marks: ``mbforge.db.measurements.captions.group_caption_designations`` and
 ``mbforge.service.use_cases.documents.activity_queries._unattributed_reason``.
 """
 
@@ -8,10 +8,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from mbforge.domain.evidence import SourceEvidence
-from mbforge.db.measurement_store import group_caption_designations
+from mbforge.db.measurements.captions import group_caption_designations
 from mbforge.db.source_evidence import persist_source_evidence
 from mbforge.db.sqlite.database import DatabaseManager
+from mbforge.domain.evidence import SourceEvidence
 from mbforge.service.use_cases.documents.activity_queries import _unattributed_reason
 
 
@@ -53,12 +53,66 @@ def test_a_caption_that_names_a_stereoisomer_family_is_its_own_reason(
     assert "I-2" not in grouped
 
     assert (
-        _unattributed_reason("1-P2", set(), 3, 40, grouped)
+        _unattributed_reason("1-P2", set(), {50: 3}, 40, grouped)
         == "designation_group_caption"
     )
     # A structure that carries the designation is still the stronger statement.
     assert (
-        _unattributed_reason("1-P2", {"1-P2"}, 3, 40, grouped)
+        _unattributed_reason("1-P2", {"1-P2"}, {50: 3}, 40, grouped)
         == "structure_detected_unmatched"
     )
-    assert _unattributed_reason("I-2", set(), 3, 40, grouped) == "label_not_read"
+    assert _unattributed_reason("I-2", set(), {50: 3}, 40, grouped) == "label_not_read"
+
+
+def test_prose_joining_two_words_is_not_a_group_caption(tmp_path: Path) -> None:
+    """``for ZINC16991592`` and ``1 or 2 heteroatoms`` are not captions.
+
+    Measured on US20240366606A1, whose only reading was reported as
+    ``designation_group_caption`` because the prose ``analysis for
+    ZINC16991592`` matched the caption pattern on the ``or`` inside ``for``.
+    That hid a recoverable reason behind a declared limitation, and the same
+    pattern fires on counts (``the ring has 1 or 2 heteroatoms``).
+    """
+    DatabaseManager.get(str(tmp_path)).initialize()
+    persist_source_evidence(
+        str(tmp_path),
+        [
+            _evidence(
+                "doc-2",
+                "Structure activity relationship analysis for ZINC16991592 and "
+                "modelling of C9 in the active site",
+                62,
+            ),
+            _evidence("doc-2", "(37) the R cyclic group has 1 or 2 heteroatoms", 10),
+        ],
+    )
+
+    grouped = group_caption_designations(str(tmp_path), "doc-2")
+
+    assert grouped == set()
+
+
+def test_reading_on_a_page_without_unlabelled_structure_is_not_label_not_read() -> None:
+    """A number-only potency table is not "the label was not read".
+
+    US20250289792A1 p71 prints three potency tables and no compound drawing of
+    its own; the structures that own those numbers are drawn on earlier pages.
+    A document-wide unlabelled count is >0 (198 structures), so every uncovered
+    reading claimed ``label_not_read`` — a recoverable-sounding reason for a page
+    that has nothing to read. The count is per page: recoverable only where the
+    page that prints the reading really does carry an unlabelled structure.
+    """
+    page_labels = {70: 0, 71: 4}
+
+    # The reading's own page carries unlabelled structures: still recoverable.
+    assert (
+        _unattributed_reason("145", set(), page_labels, 40, set(), 71)
+        == "label_not_read"
+    )
+    # The reading's page carries none: the structure is elsewhere or not drawn.
+    assert (
+        _unattributed_reason("6", set(), page_labels, 40, set(), 70)
+        == "structure_not_on_reading_page"
+    )
+    # Without a page the answer stays document-wide, so old callers keep meaning.
+    assert _unattributed_reason("6", set(), page_labels, 40, set()) == "label_not_read"

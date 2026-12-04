@@ -2,7 +2,6 @@ import { AnimatePresence, motion } from 'framer-motion'
 import { createContext, useContext, useEffect, useState, type CSSProperties, type ReactNode } from 'react'
 import { CheckIcon, AlertIcon, InfoIcon, XIcon } from '../icons'
 import Button from './Button'
-import { PALETTE } from '../../styles/tokens'
 import { Severity } from '@/utils/errors'
 
 // ============================================================================
@@ -148,10 +147,10 @@ export function useToast() {
 function toastColor(item: Pick<ToastItem, 'type' | 'severity'>): string {
   if (item.severity === Severity.Fatal) return 'var(--danger)'
   switch (item.type) {
-    case 'success': return PALETTE.success
-    case 'error': return PALETTE.danger
-    case 'warning': return PALETTE.warning
-    default: return PALETTE.info
+    case 'success': return 'var(--success-fg)'
+    case 'error': return 'var(--danger-fg)'
+    case 'warning': return 'var(--warning-fg)'
+    default: return 'var(--info-fg)'
   }
 }
 

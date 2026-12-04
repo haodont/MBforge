@@ -171,8 +171,12 @@ def test_catalog_entries_list_expected_weights() -> None:
     files and repos the downloader fetches."""
     molparser = RESOURCE_CATALOG["molparser"]
     assert "model.safetensors" in molparser.files
-    assert molparser.ms_repo == "UniParser/MolParser-Mobile"
-    assert molparser.hf_repo == "UniParser/MolParser-Mobile"
+    assert molparser.ms_repo == "UniParser/MolParser-Mobile-V2"
+    assert molparser.hf_repo == "UniParser/MolParser-Mobile-V2"
+    # The cache directory names the checkpoint version: reusing V1's
+    # "MolParser-Mobile" would resolve the already-downloaded V1 weights and
+    # never fetch V2.
+    assert molparser.local_name == "MolParser-Mobile-V2"
 
     moldet = RESOURCE_CATALOG["moldet"]
     assert "moldet_v2_yolo26n_960_doc.pt" in moldet.files

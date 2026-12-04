@@ -93,7 +93,7 @@ def inside(box: list[float], table: list[float]) -> bool:
 
 def detect_group(task: tuple) -> list[dict]:
     """Run MolDet / vector analysis once for a page and score its tables."""
-    source, page_number, tables, pdf_path = task
+    _source, page_number, tables, pdf_path = task
     import pymupdf
 
     document = pymupdf.open(pdf_path)

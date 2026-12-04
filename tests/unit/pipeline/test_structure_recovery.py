@@ -26,9 +26,7 @@ from mbforge.service.pipeline.patent.structure_recovery import (
 _WRONG = (
     "CC(C)(CO)CCn1cc(C(=O)N[C@@H]2CCC[C@H](Nc3cc(C(F)(F)F)nc4ccc(Cl)cc34)C2)c(Cl)n1"
 )
-_RIGHT = (
-    "CC(C)(O)CCn1cc(C(=O)N[C@@H]2CCC[C@H](Nc3cc(C(F)(F)F)nc4ccc(Cl)cc34)C2)c(Cl)n1"
-)
+_RIGHT = "CC(C)(O)CCn1cc(C(=O)N[C@@H]2CCC[C@H](Nc3cc(C(F)(F)F)nc4ccc(Cl)cc34)C2)c(Cl)n1"
 _MS = [
     {
         "technique": "ms",
@@ -87,9 +85,7 @@ def test_a_reprint_that_matches_the_printed_mass_replaces_the_reading(
 
     assert [item.canonical_smiles for item in recovered] == [_RIGHT]
     assert calls and calls[0][0] == 56 and calls[0][2] == 2.0
-    assert any(
-        issue["code"] == "structure_recovered_from_reprint" for issue in issues
-    )
+    assert any(issue["code"] == "structure_recovered_from_reprint" for issue in issues)
     stored = DatabaseManager.get(str(library)).execute(
         "SELECT name FROM molecules WHERE mol_id = ?", (_RIGHT,)
     )

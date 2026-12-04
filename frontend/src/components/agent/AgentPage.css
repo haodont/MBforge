@@ -1,0 +1,645 @@
+/* AgentPage layout.
+   Shared primitives (button/badge/chip/panel/modal/collapsible) come from
+   components/ui and styles/ui.css; this file only carries the transcript, the tool
+   row and the composer shapes that belong to no other page. */
+.agent-page {
+  /* Conversation text runs one step above the shared UI scale so long answers
+     read comfortably; tool logs and state cards stay quieter than the answer. */
+  --agent-text-body: 17px;
+  --agent-text-small: 15px;
+  --agent-text-meta: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  height: 100%;
+  min-height: 0;
+  padding: 20px 24px;
+  color: var(--text-primary);
+}
+
+.agent-page__head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+}
+.agent-page__title {
+  margin: 0;
+  font-size: 20px;
+}
+.agent-page__heading {
+  min-width: 0;
+}
+.agent-page__badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.agent-page__error {
+  color: var(--danger);
+}
+.agent-page__waiting {
+  color: var(--warning);
+}
+
+.agent-page__body {
+  display: flex;
+  gap: 20px;
+  flex: 1;
+  min-height: 0;
+}
+/* The composer belongs to the conversation column: it must stop at the side
+   panel instead of running underneath it. */
+.agent-page__main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.agent-page__side {
+  width: 320px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  min-height: 0;
+  padding-bottom: 2px;
+}
+/* A column of scrolling cards must keep each card's natural height: without
+   this the goal card shrinks to the viewport and clips its own requirements. */
+.agent-page__side > * { flex: none; }
+@media (max-width: 900px) {
+  .agent-page { padding: 14px 12px; }
+  .agent-page__body { flex-direction: column; }
+  /* Stacked, the conversation keeps most of the height and the cards scroll
+     inside their own share instead of squeezing the transcript to a sliver. */
+  .agent-page__main { flex: 3 1 0; }
+  .agent-page__side { width: auto; flex: 2 1 0; max-height: 45%; }
+  .agent-message--user { max-width: 88%; }
+  .agent-message--assistant { max-width: 100%; }
+  .agent-tool__args { flex-basis: 100%; text-align: left; }
+}
+
+/* Transcript --------------------------------------------------------- */
+/* The wrapper owns the floating control; the column keeps the three-part
+   flex scroll contract from ScrollColumn. */
+.agent-transcript__wrap {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.agent-transcript {
+  padding-right: 4px;
+}
+.agent-transcript__jump {
+  position: absolute;
+  right: 12px;
+  bottom: 12px;
+  z-index: 2;
+  box-shadow: var(--shadow-md);
+}
+/* The rows live inside one measured child so a height change with no new event
+   (markdown, mermaid, an image settling) still re-sticks the scroll. */
+.agent-transcript__content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.agent-transcript__empty { flex: 1; }
+/* Long ids and raw JSON have no break opportunities, and a flex child that keeps
+   `min-width: auto` refuses to shrink below its content -- the column then grows
+   a horizontal scrollbar and cuts rows off mid-token. */
+.agent-transcript__content > * { min-width: 0; }
+.agent-tool__payload {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* `overflow-wrap` has no effect while `white-space: pre` forbids breaking, and a
+   64-hex doc_id has no break opportunity of its own. Only `code` gets pre-wrap --
+   prose must keep normal markdown whitespace collapsing. */
+.agent-markdown,
+.agent-markdown p {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.agent-markdown code {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.agent-transcript__pending {
+  font-size: var(--agent-text-small);
+  color: var(--text-muted);
+  padding: 4px 2px;
+}
+
+.agent-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle, var(--border));
+  border-radius: var(--radius-card, 10px);
+  background: var(--bg-surface);
+}
+.agent-row__evidence {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+/* Conversation layout: a prompt is a right-aligned bubble; an answer is plain
+   prose on the page surface, so long markdown reads like a document instead of
+   a card; engine-injected rows stay subdued on the side. */
+.agent-message--user {
+  align-self: flex-end;
+  max-width: min(80%, 720px);
+  background: var(--accent-light);
+  border-color: var(--accent-muted);
+  border-radius: 14px 14px 4px 14px;
+  color: var(--text-primary);
+}
+.agent-message--assistant {
+  align-self: flex-start;
+  width: 100%;
+  max-width: 880px;
+  padding: 2px 0;
+  border: none;
+  background: transparent;
+}
+.agent-message--tool,
+.agent-message--bash,
+.agent-message--custom,
+.agent-message--summary {
+  border-left: 3px solid var(--info, var(--accent));
+}
+.agent-message__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 20px;
+}
+.agent-message__body { font-size: var(--agent-text-body); line-height: var(--leading-normal); }
+.agent-message__image {
+  max-width: 100%;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+}
+/* The copy action sits with the label instead of floating at the column edge,
+   where it would look detached from the answer it copies. */
+.agent-message__copy { margin-left: 2px; }
+/* Without a bubble the role pill would read as one: the answer's author is a
+   quiet label, and the stream/queued badges keep their own styling. */
+.agent-message--assistant .agent-message__meta .ui-badge:not(.ui-badge--dot) {
+  padding: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+/* Icon-only control: the shared sm padding would read as a text button. */
+.ui-btn.agent-message__copy { padding: 3px 6px; }
+/* A streaming answer ends with a caret on its last text block. */
+.agent-message--streaming .agent-markdown p:last-child::after,
+.agent-message--streaming .agent-markdown li:last-child::after {
+  content: '';
+  display: inline-block;
+  width: 6px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: text-bottom;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.55;
+  animation: agent-stream-cursor 1.1s steps(2, start) infinite;
+}
+@keyframes agent-stream-cursor {
+  to { visibility: hidden; }
+}
+
+/* The user bubble tints the accent instead of inverting it, so its controls
+   borrow the accent's dark foreground while code keeps an ink wash. */
+.agent-message--user .agent-message__meta .ui-badge {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-fg);
+}
+.agent-message--user .ui-btn.agent-message__copy {
+  color: var(--accent-fg);
+}
+.agent-message--user .ui-btn.agent-message__copy:not(:disabled):hover {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent-fg);
+}
+.agent-message--user .agent-markdown a { color: var(--accent-fg); }
+.agent-message--user .agent-markdown :not(pre) > code,
+.agent-message--user .agent-markdown pre {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+.agent-message--user .agent-markdown th {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.agent-message--user .agent-markdown th,
+.agent-message--user .agent-markdown td,
+.agent-message--user .agent-markdown blockquote {
+  border-color: color-mix(in srgb, currentColor 25%, transparent);
+}
+
+/* Markdown body ------------------------------------------------------ */
+.agent-markdown { font-size: var(--agent-text-body); line-height: var(--leading-relaxed); }
+.agent-markdown > :first-child { margin-top: 0; }
+.agent-markdown > :last-child { margin-bottom: 0; }
+.agent-markdown p { margin: 0 0 var(--space-2); }
+.agent-markdown h1,
+.agent-markdown h2,
+.agent-markdown h3,
+.agent-markdown h4 {
+  margin: 14px 0 6px;
+  line-height: var(--leading-tight);
+}
+.agent-markdown h1 { font-size: 23px; }
+.agent-markdown h2 { font-size: 20px; }
+.agent-markdown h3,
+.agent-markdown h4 { font-size: var(--agent-text-body); }
+.agent-markdown ul,
+.agent-markdown ol { margin: 4px 0 var(--space-2); padding-left: 20px; }
+.agent-markdown li + li { margin-top: 2px; }
+.agent-markdown li > p { margin: 0; }
+.agent-markdown a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.agent-markdown a:hover { color: var(--accent-hover); }
+.agent-markdown blockquote {
+  margin: var(--space-2) 0;
+  padding: 4px 10px;
+  border-left: 3px solid var(--border-strong);
+  color: var(--text-secondary);
+}
+.agent-markdown hr {
+  margin: var(--space-3) 0;
+  border: none;
+  border-top: 1px solid var(--border);
+}
+.agent-markdown img { max-width: 100%; border-radius: 8px; }
+.agent-markdown :not(pre) > code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-elevated);
+  font-family: var(--font-mono);
+  font-size: 0.92em;
+}
+.agent-markdown__table {
+  max-width: 100%;
+  margin: var(--space-2) 0;
+  overflow-x: auto;
+}
+.agent-markdown__table table {
+  border-collapse: collapse;
+  font-size: var(--agent-text-body);
+}
+.agent-markdown th,
+.agent-markdown td {
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+}
+.agent-markdown th {
+  background: var(--bg-surface);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.agent-markdown pre {
+  overflow-x: auto;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--surface-sunken);
+}
+
+/* Tool activity ------------------------------------------------------- */
+/* Tool use is a quiet log under the answer, not a card competing with it:
+   one hairline rail, mono identifiers, a dot per status, no filled badges. */
+.agent-tool {
+  gap: 2px;
+  padding: 4px 0 4px 10px;
+  border: none;
+  border-left: 2px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+}
+.agent-tool--running { border-left-color: var(--info); }
+.agent-tool--failed { border-left-color: var(--danger); }
+.agent-tool--unresolved { border-left-color: var(--warning); }
+.agent-tool__head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.agent-tool__name {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  font-family: var(--font-mono);
+  font-size: var(--agent-text-meta);
+  text-overflow: ellipsis;
+}
+.agent-tool__name--failed { color: var(--danger-fg); }
+.agent-tool__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: var(--agent-text-meta);
+  line-height: 1;
+}
+.agent-tool__status::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.65;
+}
+.agent-tool__status--running { color: var(--info-fg); }
+.agent-tool__status--running::before { animation: pulse 1.2s ease-in-out infinite; }
+.agent-tool__status--failed { color: var(--danger-fg); }
+.agent-tool__status--unresolved { color: var(--warning-fg); }
+.agent-tool__args {
+  flex: 1 1 40%;
+  min-width: 0;
+  font-size: var(--agent-text-meta);
+  text-align: right;
+}
+.agent-tool__note { font-size: var(--agent-text-meta); }
+.agent-tool__payload {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 6px 8px;
+  border-radius: var(--radius-control);
+  background: var(--bg-surface);
+  font-size: var(--agent-text-meta);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* Subagent progress ------------------------------------------------ */
+/* A subagent is one parent tool row: the child's own messages never reach
+   the transcript, so its phase, step count and current tool ride here. */
+.agent-subagent__status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: var(--agent-text-meta);
+  line-height: 1;
+}
+.agent-subagent__status--start,
+.agent-subagent__status--thinking,
+.agent-subagent__status--tool,
+.agent-subagent__status--answer { color: var(--info-fg); }
+.agent-subagent__status--done { color: var(--success-fg); }
+.agent-subagent__status--error { color: var(--danger-fg); }
+.agent-subagent__task {
+  margin-top: 2px;
+  color: var(--text-secondary);
+}
+.agent-subagent__progress {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-muted);
+  font-size: var(--agent-text-meta);
+}
+.agent-subagent__progress code {
+  font-family: var(--font-mono);
+  color: var(--text-secondary);
+}
+.agent-subagent__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--info);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+.agent-subagent__answer { font-size: var(--agent-text-small); }
+
+/* Grouped tool activity ---------------------------------------------- */
+/* The rail carries the group; rows are flat, hairline-separated list items, so
+   a chain of ten calls reads as one muted block instead of ten cards. */
+.agent-tool-group {
+  padding-left: 8px;
+  border: none;
+  border-left: 2px solid var(--border-subtle);
+  border-radius: 0;
+  background: transparent;
+}
+.agent-tool-group--busy { border-left-color: var(--info); }
+.agent-tool-group--failed { border-left-color: var(--danger); }
+.agent-tool-group--warning { border-left-color: var(--warning); }
+.agent-tool-group__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+  color: var(--text-muted);
+  font-size: var(--agent-text-small);
+  font-weight: 500;
+}
+.agent-tool-group__stat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-muted);
+  font-size: var(--agent-text-meta);
+  font-weight: 400;
+}
+.agent-tool-group__stat::before {
+  content: '';
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.65;
+}
+.agent-tool-group__stat--running { color: var(--info-fg); }
+.agent-tool-group__stat--running::before { animation: pulse 1.2s ease-in-out infinite; }
+.agent-tool-group__stat--danger { color: var(--danger-fg); }
+.agent-tool-group__stat--warning { color: var(--warning-fg); }
+.agent-tool-group__rows {
+  display: flex;
+  flex-direction: column;
+}
+.agent-tool--grouped {
+  padding: 4px 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+}
+.agent-tool--grouped + .agent-tool--grouped {
+  border-top: 1px solid var(--border-subtle);
+}
+.agent-tool-group__evidence { padding: 2px 0 6px; }
+
+/* Notice / compaction ------------------------------------------------- */
+.agent-notice {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--agent-text-small);
+  color: var(--text-muted);
+}
+.agent-notice--warning { color: var(--warning); }
+.agent-notice--error { color: var(--danger); }
+.agent-notice__text { min-width: 0; }
+.agent-compaction {
+  font-size: var(--agent-text-small);
+  color: var(--text-muted);
+}
+.agent-compaction--failed { color: var(--danger); }
+.agent-error__call { margin-left: 8px; }
+
+/* Goal card / turn panel --------------------------------------------- */
+.agent-goal__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.agent-goal__requirements {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.agent-goal__requirements li {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: var(--agent-text-small);
+}
+.agent-goal__requirement { min-width: 0; overflow-wrap: anywhere; }
+.agent-goal__list ul { margin: 2px 0 6px; padding-left: 18px; font-size: var(--agent-text-small); }
+.agent-goal__list li { overflow-wrap: anywhere; }
+.agent-goal__summary { margin-top: 6px; }
+.agent-turns__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 0;
+  font-size: var(--agent-text-small);
+}
+.agent-turns__list div { display: flex; justify-content: space-between; gap: 8px; }
+.agent-turns__list dt { color: var(--text-muted); }
+.agent-turns__list dd { margin: 0; }
+
+/* Composer ----------------------------------------------------------- */
+.agent-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+.agent-composer__input {
+  width: 100%;
+  resize: none;
+  min-height: 56px;
+  max-height: 200px;
+  overflow-y: auto;
+  font-size: var(--agent-text-body);
+}
+.agent-composer__actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.agent-composer__buttons {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.agent-composer__queue ul { margin: 2px 0 6px; padding-left: 18px; font-size: var(--agent-text-small); }
+.agent-composer__attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.agent-composer__attachment {
+  position: relative;
+  width: 72px;
+  height: 72px;
+}
+.agent-composer__attachment img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.agent-composer__attachment-remove {
+  position: absolute;
+  top: -8px;
+  right: -8px;
+  padding: 2px !important;
+  border-radius: 999px !important;
+  background: var(--bg-surface) !important;
+  border: 1px solid var(--border) !important;
+}
+.agent-composer__error { display: block; }
+.agent-composer__file { display: none; }
+.agent-composer__attach { padding: 5px 8px !important; }
+
+/* Interrupt dialog --------------------------------------------------- */
+.agent-interrupt__message { font-size: var(--agent-text-body); }
+.agent-interrupt__options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.agent-interrupt__field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  align-items: flex-start;
+}
+.agent-interrupt__editor {
+  width: 100%;
+  font-size: var(--agent-text-small);
+}
+.agent-interrupt__footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  justify-content: flex-end;
+  width: 100%;
+}
+
+/* Evidence chip ------------------------------------------------------ */
+.agent-evidence-chip {
+  font-size: var(--agent-text-meta) !important;
+  padding: 2px 8px !important;
+  border: 1px dashed var(--border) !important;
+  border-radius: 999px !important;
+}
+
+/* Offline ------------------------------------------------------------ */
+.agent-offline {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  flex: 1;
+  justify-content: center;
+}
+.agent-offline__line { margin: 0 0 4px; }
+.agent-offline__line code { font-size: var(--agent-text-small); }

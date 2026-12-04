@@ -8,7 +8,7 @@ import mbforge.service.pipeline.detection.recognition as recognize_mod
 from mbforge.service.pipeline.detection.recognition import (
     RecognizedMolecule,
     recognize_molecule,
-    select_primary_coref,
+    select_primary_label,
 )
 
 
@@ -17,9 +17,9 @@ class _FakePredictResult:
     smiles = "CCO"
 
 
-# (coref reads, expected primary) — isolated reads win over inline fragments,
+# (labels reads, expected primary) — isolated reads win over inline fragments,
 # and ties prefer the bare digit.
-_COREF_CASES = [
+_LABEL_CASES = [
     ([("26-a", (0, 0, 30, 10), True), ("26", (150, 200, 180, 230), True)], "26"),
     # A digit read from a prose line loses to an isolated read even when the
     # fragment sits further bottom-right (the '3' vs '21' case).
@@ -29,10 +29,10 @@ _COREF_CASES = [
 ]
 
 
-def test_select_primary_coref_ranks_isolated_bottom_right_reads() -> None:
+def test_select_primary_label_ranks_isolated_bottom_right_reads() -> None:
     """Position decides first; inline fragments are demoted; ties prefer '26'."""
-    for reads, expected in _COREF_CASES:
-        assert select_primary_coref(reads) == expected, reads
+    for reads, expected in _LABEL_CASES:
+        assert select_primary_label(reads) == expected, reads
 
 
 def test_recognize_molecule_merges_backends_and_degrades(monkeypatch) -> None:
@@ -65,8 +65,8 @@ def test_recognize_molecule_merges_backends_and_degrades(monkeypatch) -> None:
     assert out == RecognizedMolecule(
         esmiles="CCO<sep>NH2",
         smiles="CCO",
-        coref=["2", "4A"],
-        coref_primary="2",
+        labels=["2", "4A"],
+        label_primary="2",
     )
     assert seen["input"] is image
     assert seen["main_is_input"] is True
@@ -82,7 +82,7 @@ def test_recognize_molecule_merges_backends_and_degrades(monkeypatch) -> None:
     monkeypatch.setattr(recognize_mod, "extract_label_reads", fail_ocr)
 
     out = recognize_molecule(Image.new("L", (8, 8), 255))
-    assert out.coref == [] and out.coref_primary == ""
+    assert out.labels == [] and out.label_primary == ""
     assert out.esmiles == "CCO<sep>NH2"
 
     # MolParser failure: empty structure fields, but OCR labels still arrive.
@@ -104,5 +104,5 @@ def test_recognize_molecule_merges_backends_and_degrades(monkeypatch) -> None:
 
     out = recognize_molecule(Image.new("L", (8, 8), 255))
     assert out == RecognizedMolecule(
-        esmiles="", smiles="", coref=["2"], coref_primary="2"
+        esmiles="", smiles="", labels=["2"], label_primary="2"
     )

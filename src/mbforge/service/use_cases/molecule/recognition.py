@@ -89,10 +89,10 @@ def _overlaps(box: Sequence[float], region: Sequence[float]) -> bool:
 
 def _crop(image: Any, box_px: Sequence[float], pad_px: int = 2):
     """Crop a detected box with a small pad, clipped to the image."""
-    x0 = max(0, int(math.floor(box_px[0])) - pad_px)
-    y0 = max(0, int(math.floor(box_px[1])) - pad_px)
-    x1 = min(image.width, int(math.ceil(box_px[2])) + pad_px)
-    y1 = min(image.height, int(math.ceil(box_px[3])) + pad_px)
+    x0 = max(0, math.floor(box_px[0]) - pad_px)
+    y0 = max(0, math.floor(box_px[1]) - pad_px)
+    x1 = min(image.width, math.ceil(box_px[2]) + pad_px)
+    y1 = min(image.height, math.ceil(box_px[3]) + pad_px)
     if x1 <= x0 or y1 <= y0:
         return None
     return image.crop((x0, y0, x1, y1)).convert("L")
@@ -104,10 +104,10 @@ def _padded_crop(image: Any, box_px: Sequence[float]):
     height = box_px[3] - box_px[1]
     pad_x = width * LABEL_PAD
     pad_y = height * LABEL_PAD
-    x0 = max(0, int(math.floor(box_px[0] - pad_x)))
-    y0 = max(0, int(math.floor(box_px[1] - pad_y)))
-    x1 = min(image.width, int(math.ceil(box_px[2] + pad_x)))
-    y1 = min(image.height, int(math.ceil(box_px[3] + pad_y)))
+    x0 = max(0, math.floor(box_px[0] - pad_x))
+    y0 = max(0, math.floor(box_px[1] - pad_y))
+    x1 = min(image.width, math.ceil(box_px[2] + pad_x))
+    y1 = min(image.height, math.ceil(box_px[3] + pad_y))
     if x1 <= x0 or y1 <= y0:
         return None
     return image.crop((x0, y0, x1, y1))

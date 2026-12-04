@@ -20,34 +20,36 @@ const PIPELINE_STAGE_SET = new Set<string>(PIPELINE_STAGES)
 
 interface UseIngestSSEOptions {
   libraryRoot: string
-  runId: string | null
+  docId: string | null
+  jobId: string | null
   /** If true, do not subscribe (e.g. no run is active). */
   disabled?: boolean
 }
 
 /**
- * Subscribe to SSE events for a single pipeline run and merge
+ * Subscribe to SSE events for one document generation and merge
  * stage updates into the React Query cache.
  *
  * Usage (inside ProcessingQueue or similar):
- *   useIngestSSE({ libraryRoot, runId: activeRunId })
+ *   useIngestSSE({ libraryRoot, docId: activeDocId, jobId: activeJobId })
  */
 export function useIngestSSE({
   libraryRoot,
-  runId,
+  docId,
+  jobId,
   disabled,
 }: UseIngestSSEOptions): void {
   const qc = useQueryClient()
   const cleanupRef = useRef<(() => void) | null>(null)
 
   useEffect(() => {
-    if (disabled || !runId) return
+    if (disabled || !docId || jobId === null) return
 
     // Clean up previous subscription before creating a new one.
     cleanupRef.current?.()
     cleanupRef.current = null
 
-    const sub = subscribeIngestEvents(libraryRoot, runId, {
+    const sub = subscribeIngestEvents(libraryRoot, docId, jobId, {
       onEvent: (event) => {
         // Optimistically update the matching task in the cached queue.
         // The next 10-second refetch will correct anything we miss.
@@ -68,7 +70,7 @@ export function useIngestSSE({
                     : null
 
             return prev.map((t) => {
-              if (t.run_id !== runId) return t
+              if (t.doc_id !== docId || t.job_id !== jobId) return t
               if (eventTimestamp !== null && eventTimestamp < t.updated_at * 1000) {
                 return t
               }
@@ -101,5 +103,5 @@ export function useIngestSSE({
       sub.close()
       cleanupRef.current = null
     }
-  }, [libraryRoot, runId, disabled, qc])
+  }, [libraryRoot, docId, jobId, disabled, qc])
 }

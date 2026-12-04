@@ -14,12 +14,11 @@ from mbforge.db.sqlite.database import DatabaseManager
 # Tables that expose a ``doc_id`` column and are scoped per document.
 _DOC_TABLES = (
     "documents",
-    "ingest_queue",
-    "ingest_stage_deps",
-    "ingest_runs",
-    "ingest_logs",
+    "jobs",
+    "job_logs",
     "molecule_detections",
     "source_evidence",
+    "table_cell_ocr",
     "review_items",
     "measurements",
     "measurement_attribution",

@@ -1,75 +1,100 @@
-"""Settings endpoints.
+"""Model settings for the web workbench.
 
-Read and write the global settings.json configuration file. GET returns the
-current config with secret values redacted; PUT performs a deep merge and
-persists the new LLM settings so the pi CLI agent (agent/) picks them up.
+This is the one browser-owned write surface: a human adds, edits, tests or
+selects an OpenAI-compatible chat endpoint. Library writes stay behind the
+capability token; a saved profile only changes how the agent talks to a model.
+The list and each mutation never return a stored API key.
 """
 
 from __future__ import annotations
 
 import asyncio
-import re
-from typing import Any
 
-from fastapi import APIRouter, HTTPException
-from pydantic import RootModel, ValidationError
+from fastapi import APIRouter, Request
 
-from mbforge.foundation.config import (
-    load_global_config,
-    reset_settings,
-    update_settings,
+from mbforge.foundation.logger import get_logger
+from mbforge.service.dto.settings import (
+    CatalogProviderDetail,
+    CatalogProviderList,
+    LlmProfileCreate,
+    LlmProfileUpdate,
+    LlmSettingsView,
+    LlmTestRequest,
+    LlmTestResult,
 )
+from mbforge.service.use_cases.system import llm_catalog, llm_settings
 
+logger = get_logger(__name__)
 router = APIRouter()
 
 
-# Match secret-ish keys at word/end boundaries so "keyword" and "monkey"
-# are preserved while "api_key", "hf_key", "secret", "token" and "password"
-# are redacted. Underscores are treated as separators to catch "secret_token".
-_SECRET_KEY_RE = re.compile(
-    r"api_key|(?:^|_)(secret|token|password|key)$", re.IGNORECASE
-)
-
-
-def _is_secret_key(key: str) -> bool:
-    """Return True if ``key`` looks like it holds a credential."""
-    return bool(_SECRET_KEY_RE.search(key))
-
-
-def _redact_secrets(obj: Any) -> Any:
-    """Recursively replace secret-ish values with '***' for GET responses."""
-    if isinstance(obj, dict):
-        return {
-            k: "***" if isinstance(v, str) and _is_secret_key(k) else _redact_secrets(v)
-            for k, v in obj.items()
-        }
-    if isinstance(obj, list):
-        return [_redact_secrets(v) for v in obj]
-    return obj
-
-
-@router.get("")
-async def settings_get() -> dict:
-    cfg = await asyncio.to_thread(load_global_config)
-    return {"success": True, "settings": _redact_secrets(cfg.model_dump())}
-
-
-class SettingsUpdateRequest(RootModel[dict[str, Any]]):
-    """Free-form deep-merge payload for PUT /settings (partial AppConfig)."""
-
-
-@router.put("")
-async def settings_update(body: SettingsUpdateRequest) -> dict:
-    """局部更新:deep-merge → 校验 → 持久化."""
+async def _apply_to_agent(request: Request) -> str:
+    """Rebuild the live engine, or mark the change for the next idle moment."""
+    agent = getattr(request.app.state, "agent_session", None)
+    if agent is None:
+        return "offline"
     try:
-        new_cfg = await asyncio.to_thread(update_settings, body.root)
-    except ValidationError as exc:
-        raise HTTPException(status_code=422, detail=exc.errors()) from exc
-    return {"success": True, "settings": _redact_secrets(new_cfg.model_dump())}
+        return await agent.apply_settings()
+    except Exception:
+        logger.exception("Saved model settings could not be applied to the agent")
+        return "failed"
 
 
-@router.post("/reset")
-async def settings_reset() -> dict:
-    """重置全部设置为默认值."""
-    cfg = await asyncio.to_thread(reset_settings)
-    return {"success": True, "settings": _redact_secrets(cfg.model_dump())}
+@router.get("/llm", response_model=LlmSettingsView)
+async def get_llm_settings() -> LlmSettingsView:
+    return await asyncio.to_thread(llm_settings.list_llm_settings)
+
+
+@router.post("/llm/profiles", response_model=LlmSettingsView)
+async def create_llm_profile(
+    body: LlmProfileCreate, request: Request
+) -> LlmSettingsView:
+    view = await asyncio.to_thread(llm_settings.create_llm_profile, body)
+    view.agent_reload = await _apply_to_agent(request)
+    return view
+
+
+@router.post("/llm/profiles/{profile_id}", response_model=LlmSettingsView)
+async def update_llm_profile(
+    profile_id: str, body: LlmProfileUpdate, request: Request
+) -> LlmSettingsView:
+    view = await asyncio.to_thread(llm_settings.update_llm_profile, profile_id, body)
+    view.agent_reload = await _apply_to_agent(request)
+    return view
+
+
+@router.post("/llm/profiles/{profile_id}/delete", response_model=LlmSettingsView)
+async def delete_llm_profile(profile_id: str, request: Request) -> LlmSettingsView:
+    view = await asyncio.to_thread(llm_settings.delete_llm_profile, profile_id)
+    view.agent_reload = await _apply_to_agent(request)
+    return view
+
+
+@router.post("/llm/profiles/{profile_id}/activate", response_model=LlmSettingsView)
+async def activate_llm_profile(profile_id: str, request: Request) -> LlmSettingsView:
+    view = await asyncio.to_thread(llm_settings.activate_llm_profile, profile_id)
+    view.agent_reload = await _apply_to_agent(request)
+    return view
+
+
+@router.post("/llm/test", response_model=LlmTestResult)
+async def test_llm_profile(body: LlmTestRequest) -> LlmTestResult:
+    return await llm_settings.test_llm_profile(body)
+
+
+@router.get("/llm/catalog", response_model=CatalogProviderList)
+async def get_llm_catalog() -> CatalogProviderList:
+    return await asyncio.to_thread(llm_catalog.list_providers)
+
+
+@router.get("/llm/catalog/{provider_id}", response_model=CatalogProviderDetail)
+async def get_llm_catalog_provider(provider_id: str) -> CatalogProviderDetail:
+    return await asyncio.to_thread(llm_catalog.provider_detail, provider_id)
+
+
+@router.post("/llm/catalog/refresh", response_model=CatalogProviderList)
+async def refresh_llm_catalog() -> CatalogProviderList:
+    return await asyncio.to_thread(llm_catalog.list_providers, refresh=True)
+
+
+__all__ = ["router"]

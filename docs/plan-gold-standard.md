@@ -1,7 +1,8 @@
 # Gold standard for patent relation pairs
 
-- **Status:** Protocol accepted (2026-10-23); pilot annotation is the next
-  action.
+- **Status:** Protocol accepted (2026-10-23); schema v2, the evaluator, silver
+  exporter, page-image annotator and adjudicator landed (2026-12-03); human
+  annotation and the held-out activity set are the next action.
 - **Related:** [ADR 0001](adr/0001-relation-pair-contract.md),
   [patent taxonomy](wiki/patent-taxonomy.md),
   [adoption rules](wiki/patent-adoption-rules.md).
@@ -118,6 +119,23 @@ the cap, mark it `targeted` and annotate the first N pairs in reading order.
 
 ## 6. Annotation protocol
 
+### Annotation tooling
+
+`tests/gold/annotate.py` is the local page-image annotator. It renders the PDF
+page at 150 DPI, overlays the anchor and structure boxes, prefills the silver
+fields, and validates every accepted/absent/insufficient decision against
+schema v2. It keeps one state file per annotator under `--work-dir`.
+`tests/gold/page_annotate.py` is the page-level workbench for gaps the silver
+candidates cannot cover: it lists page evidence as anchor/value choices and
+document detections as structure choices, and `New missing pair` creates a
+blank v2 pair. The page can be marked exhaustive after those gaps are filled.
+Neither tool writes the committed gold file until the explicit `--export`
+(or adjudication) step.
+
+`tests/gold/adjudicate.py` merges identical A/B decisions and reports every
+difference; its candidate list includes manual pairs from either state file, so
+the same A/B/`--resolve` flow covers added pairs.
+
 ### Materials
 
 - Page render at 150–200 DPI.
@@ -160,6 +178,23 @@ The normative shape is `tests/gold/schema.json`. A record carries:
 - `relation_type`, `example_status`, `gold_status`, `verification`, evidence ids
   and `annotation` metadata.
 
+### Schema v2: activity measurement
+
+The relation pair stays the unit. Schema v2 adds an optional `measurement`
+object and the relation type `measured_as`:
+
+- `metric` — printed endpoint (IC50, EC50, Ki, % inhibition, ...), verbatim.
+- `value` — `raw_text`, `operator`, original and canonical value/unit, and the
+  qualitative bin/rank/legend. `<12 nM` and `12 nM` are different readings.
+- `cell` — page and table/row/column indices of the printed value.
+- `evidence_ids` — the table-cell evidence, separate from the structure anchor.
+- `assay` — target/system/method/endpoint when the document prints them.
+
+A v2 record has both `doc.doc_id` (the 8-character library id) and
+`doc.sha256` (full digest), so it joins the library without changing the v1
+record meaning. A `measured_as` record requires a subject and a measurement;
+an `absent` record carries neither.
+
 ## 7. Metrics
 
 ### Pair F1 (the primary metric)
@@ -183,6 +218,9 @@ not a partial success.
 - `anchor_F1` — anchor match, ignoring structure and relation type.
 - `structure_F1` — structure match, ignoring anchor and relation type.
 - `relation_type_F1` — relation type given a correct anchor and structure.
+- `measurement_F1` — metric, raw value, operator, unit and cell match given a
+  correct anchor and structure. It is reported separately from the pair score;
+  a right structure with the wrong activity is still a wrong fact.
 
 These separate "entity wrong" from "anchor wrong" and stop a single blended
 number from hiding the bottleneck.
@@ -284,6 +322,11 @@ survives real pages, not to produce a headline number.
 | `tests/gold/schema.json` | Normative JSON Schema for one gold record |
 | `tests/gold/manifest.json` | Development corpus metadata and strata |
 | `tests/gold/validate.py` | Structural and semantic validator; `--self-test` |
+| `tests/gold/evaluate.py` | Pair/component/coverage evaluator |
+| `tests/gold/export_silver.py` | Export Patent-facts silver candidates |
+| `tests/gold/annotate.py` | Candidate-level page-image annotation tool |
+| `tests/gold/page_annotate.py` | Page workbench for missing pairs and linking |
+| `tests/gold/adjudicate.py` | A/B comparison and adjudication |
 | `tests/gold/annotations/*.jsonl` | Annotations, one record per line (created during P1) |
 | `tests/gold/README.md` | How to validate and what is frozen |
 

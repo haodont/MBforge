@@ -213,9 +213,9 @@ const structureImageStyle: React.CSSProperties = {
   width: '100%',
   height: 220,
   objectFit: 'contain',
-  outline: '1px solid rgba(0, 0, 0, 0.1)',
+  outline: '1px solid var(--border-media)',
   borderRadius: 6,
-  background: '#fff',
+  background: 'var(--media-paper)',
 }
 
 const structureUnavailableStyle: React.CSSProperties = {
@@ -261,7 +261,7 @@ function EvidenceRow({ ev, libraryRoot, onOpenPdf }: RowProps) {
             width: 48,
             height: 48,
             objectFit: 'contain',
-            background: '#fff',
+            background: 'var(--media-paper)',
             border: '1px solid var(--border)',
             borderRadius: 4,
             flexShrink: 0,

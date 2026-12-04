@@ -11,15 +11,12 @@ from typing import Any
 
 from mbforge.domain.molecule import Molecule
 from mbforge.service.dto.chem import (
-    CanonicalizeResponse,
-    FingerprintResponse,
     MoleculeProperties,
     PropertiesResponse,
     SimilaritySearchRequest,
     SimilaritySearchResponse,
     SubstructureSearchRequest,
     SubstructureSearchResponse,
-    TanimotoResponse,
     ValidateSmilesResponse,
 )
 from mbforge.service.use_cases.molecule.queries import (
@@ -43,42 +40,12 @@ def validate_smiles_sync(items: list[str]) -> list[ValidateSmilesResponse]:
                 canonical_smiles=canonical,
                 smiles=smiles,
             )
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - chem endpoint degrades to an error payload
             return ValidateSmilesResponse(
                 input=smiles, valid=False, smiles=smiles, error=str(e)
             )
 
     return [_one(s) for s in items]
-
-
-def fingerprint_sync(smiles: str) -> FingerprintResponse:
-    try:
-        import numpy as np
-        from rdkit import Chem
-        from rdkit.Chem import AllChem
-
-        mol = Chem.MolFromSmiles(smiles)
-        if mol is None:
-            return FingerprintResponse(success=False, error="invalid SMILES")
-        fp = AllChem.GetMorganFingerprintAsBitVect(mol, 2, nBits=2048)
-        arr = np.array(fp, dtype=np.uint8)
-        return FingerprintResponse(
-            success=True, fingerprint=arr.tolist(), bits=int(arr.sum())
-        )
-    except Exception as e:
-        return FingerprintResponse(success=False, error=str(e))
-
-
-def tanimoto_sync(fp_a: list[int], fp_b: list[int]) -> TanimotoResponse:
-    a = {i for i, v in enumerate(fp_a) if v}
-    b = {i for i, v in enumerate(fp_b) if v}
-    if not a and not b:
-        return TanimotoResponse(success=True, similarity=1.0)
-    intersection = len(a & b)
-    union = len(a | b)
-    return TanimotoResponse(
-        success=True, similarity=intersection / union if union else 0.0
-    )
 
 
 def properties_sync(smiles: str) -> PropertiesResponse:
@@ -102,21 +69,8 @@ def properties_sync(smiles: str) -> PropertiesResponse:
                 formula=rdMolDescriptors.CalcMolFormula(mol),
             ),
         )
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - chem endpoint degrades to an error payload
         return PropertiesResponse(success=False, error=str(e))
-
-
-def canonicalize_sync(smiles: str) -> CanonicalizeResponse:
-    """Canonicalize a SMILES string (HTTP-facing helper)."""
-    from mbforge.domain.molecule import canonicalize_smiles
-
-    try:
-        result = canonicalize_smiles(smiles)
-        if result is None:
-            return CanonicalizeResponse(success=False, error="invalid SMILES")
-        return CanonicalizeResponse(success=True, result=result)
-    except Exception as e:
-        return CanonicalizeResponse(success=False, error=str(e))
 
 
 def draw_smiles_sync(smiles: str, width: int, height: int):
@@ -134,29 +88,8 @@ def draw_smiles_sync(smiles: str, width: int, height: int):
         rdMolDraw2D.PrepareAndDrawMolecule(drawer, mol)
         drawer.FinishDrawing()
         return SmilesImageResponse(success=True, svg=drawer.GetDrawingText())
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - chem endpoint degrades to an error payload
         return SmilesImageResponse(success=False, error=str(e))
-
-
-def markush_parse_sync(smiles: str) -> dict:
-    """Parse a Markush SMILES into the core + explicit attachment sites."""
-    from mbforge.domain.markush import parse_markush, parse_response
-
-    parsed = parse_markush(smiles)
-    return parse_response(parsed)
-
-
-def markush_check_sync(esmiles: str, query: str) -> dict:
-    """Check whether *query* falls within a Markush pattern's scope."""
-    from mbforge.domain.markush import (
-        check_markush_coverage,
-        check_response,
-        parse_markush,
-    )
-
-    parsed = parse_markush(esmiles)
-    match_level, site_results, details, ratio = check_markush_coverage(parsed, query)
-    return check_response(match_level, site_results, details, ratio)
 
 
 def _candidate_smiles(candidate: object) -> str | None:
@@ -266,7 +199,7 @@ def render_molecule_png_sync(smiles: str, width: int, height: int) -> dict:
         img.save(buffer, format="PNG")
         img_b64 = base64.b64encode(buffer.getvalue()).decode("utf-8")
         return {"success": True, "image_base64": img_b64}
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - chem endpoint degrades to an error payload
         from mbforge.foundation.logger import get_logger
 
         get_logger(__name__).error("Molecule render failed: %s", e)

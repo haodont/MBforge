@@ -33,13 +33,21 @@ class DatabaseRepository(Protocol):
 
     def snapshot_document(self, doc_id: str) -> dict[str, Any]: ...
 
-    def record_ingest_event(self, **kwargs: Any) -> None: ...
+    def record_job_event(self, **kwargs: Any) -> None: ...
 
     def document_status_counts(self) -> dict[str, int]: ...
 
     def ping(self) -> None: ...
 
     def delete_document_molecule_data(self, doc_id: str) -> int: ...
+
+    def reap_orphaned_document_data(self) -> dict[str, int]:
+        """Remove rows naming a document absent from ``documents``.
+
+        The registry is canonical, so these rows are unreachable residue left
+        by an older or interrupted delete. Returns removed rows per table.
+        """
+        ...
 
 
 class EvidenceRepository(Protocol):
@@ -75,6 +83,16 @@ class EvidenceRepository(Protocol):
         self, evidence_id: str, doc_id: str, raw_text: str
     ) -> int: ...
 
+    def persist_table_cells(self, doc_id: str, cells: Sequence[Any]) -> int: ...
+
+    def list_table_cells(
+        self,
+        doc_id: str,
+        *,
+        evidence_id: str | None = None,
+        page: int | None = None,
+    ) -> list[dict[str, Any]]: ...
+
 
 class AnchorRepository(Protocol):
     """ADR 0001 printed-designation anchor index and page geometry."""
@@ -87,6 +105,10 @@ class AnchorRepository(Protocol):
     ) -> int: ...
 
     def coverage(self, doc_id: str | None = None) -> dict[str, object]: ...
+
+    def delete_document_index(self, doc_id: str) -> int:
+        """Drop one document's anchors, page geometry and relation pairs."""
+        ...
 
 
 class MoleculeRepository(Protocol):
@@ -144,12 +166,8 @@ class MoleculeRepository(Protocol):
         """
         ...
 
-    def list_molecule_evidence(
-        self, canonical_smiles: Sequence[str]
-    ) -> list[dict[str, Any]]: ...
-
-    def evidence_for_molecules(
-        self, mol_ids: Sequence[str], canonicals: Sequence[str]
+    def molecule_evidence(
+        self, *, mol_ids: Sequence[str] = (), canonicals: Sequence[str] = ()
     ) -> list[dict[str, Any]]: ...
 
     def load_detections(
@@ -298,6 +316,10 @@ class DocumentRepository(Protocol):
 
     def update_status(self, doc_id: str, status: str) -> None: ...
 
+    def update_metadata(self, doc_id: str, fields: dict[str, Any]) -> None:
+        """Overwrite descriptive facts (title/language/has_text_layer/family_of)."""
+        ...
+
     def delete_many(self, doc_ids: Sequence[str]) -> None: ...
 
 
@@ -404,17 +426,17 @@ def get_database(library_root: str | Path) -> DatabaseRepository:
 
 
 __all__ = [
-    "DatabaseRepository",
     "AnchorRepository",
     "ArtifactStore",
+    "DatabaseRepository",
     "DocumentRepository",
     "EvidenceRepository",
     "LibraryRepositories",
     "MeasurementRepository",
     "MoleculeRepository",
     "PatentAnalysisRepository",
-    "ReviewRepository",
     "RepositoryFactory",
+    "ReviewRepository",
     "configure_repository_factory",
     "get_database",
     "get_repositories",

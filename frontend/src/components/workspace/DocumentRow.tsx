@@ -1,30 +1,20 @@
 /** Workspace document row (list view). */
 
 import { useTranslation } from 'react-i18next'
-import { PdfIcon } from '@/components/icons'
-import DocumentActionMenu from './DocumentActionMenu'
+import { PdfIcon, TrashIcon } from '@/components/icons'
+import IconButton from '@/components/ui/IconButton'
 import type { DocumentItemProps } from './DocumentCard'
+import DocumentTags from './DocumentTags'
 
 export default function DocumentRow({
   doc,
-  deletePending,
   onOpen,
   onDelete,
-  selected,
-  onToggleSelect,
   statusBadge,
 }: DocumentItemProps) {
   const { t } = useTranslation()
   return (
-    <div className={`doc-list__row${selected ? ' is-selected' : ''}`} role="listitem">
-      <label className="doc-list__select">
-        <input
-          type="checkbox"
-          aria-label={t('workspace.selectDocument', { filename: doc.file_name })}
-          checked={selected}
-          onChange={(event) => onToggleSelect(doc, event.currentTarget.checked)}
-        />
-      </label>
+    <div className="doc-list__row" role="listitem">
       <button
         type="button"
         className="doc-list__main"
@@ -35,6 +25,7 @@ export default function DocumentRow({
         </span>
         <span className="doc-list__title-block">
           <span className="doc-list__title" title={doc.title}>{doc.title}</span>
+          <DocumentTags doc={doc} />
           <span className="doc-list__file" title={doc.file_name}>{doc.file_name}</span>
         </span>
         <span className="doc-list__pages">
@@ -44,16 +35,15 @@ export default function DocumentRow({
         </span>
         <span className="doc-list__status">{statusBadge(doc)}</span>
       </button>
-      <div
-        className="doc-list__menu"
-        onClick={(event) => event.stopPropagation()}
+      <IconButton
+        size={28}
+        className="doc-list__delete"
+        title={t('workspace.delete')}
+        ariaLabel={t('workspace.delete')}
+        onClick={() => onDelete(doc)}
       >
-        <DocumentActionMenu
-          doc={doc}
-          deletePending={deletePending}
-          onDelete={onDelete}
-        />
-      </div>
+        <TrashIcon size={14} />
+      </IconButton>
     </div>
   )
 }

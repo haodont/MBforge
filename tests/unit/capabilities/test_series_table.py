@@ -11,6 +11,7 @@ from __future__ import annotations
 from mbforge.service.capabilities.read_sar import (
     SeriesActivity,
     SeriesMolecule,
+    _table_evidence_locations,
     render_series_table,
 )
 
@@ -85,3 +86,56 @@ def test_series_table_keeps_every_row_with_both_evidence_sources() -> None:
     # A pipe inside a cell would split the row; it must stay inside it.
     assert "| 1 |  |  |  |  |" in lines[4]
     assert "`CCO\\|C`" in lines[4]
+
+
+def test_every_citation_in_the_table_has_a_location_to_link() -> None:
+    """The table's [[ev:...]] markers need a doc and page in structured data.
+
+    The CLI cannot parse a Markdown string for citations; it harvests the
+    locations beside it. A marker without a location stays an unreadable literal.
+    """
+    measured = _molecule(
+        "14",
+        "Cn1cc2c(N)ncnc2n1",
+        structure_evidence_id="structure-14",
+        activities=[
+            SeriesActivity(
+                measurement_id="reading-1",
+                metric="IC50",
+                value_canonical=67.0,
+                unit_canonical="nM",
+                page_num=124,
+                evidence_ids=["value-1", "value-1"],
+            ),
+            SeriesActivity(
+                measurement_id="reading-2",
+                metric="IC50",
+                value_canonical=13.4,
+                unit_canonical="nM",
+                page_num=None,
+                evidence_ids=["value-2"],
+            ),
+        ],
+    )
+    unmeasured = _molecule("1", "CCO", structure_evidence_id="structure-1")
+    _, _, _, table = render_series_table([measured, unmeasured])
+    locations = _table_evidence_locations([measured, unmeasured], "fallback-doc")
+
+    by_id = {location.evidence_id: location for location in locations}
+    # No duplicates, and every id printed in the table has a location.
+    assert len(by_id) == len(locations)
+    for marker_id in (
+        "structure-14",
+        "structure-1",
+        "value-1",
+        "value-2",
+    ):
+        assert f"[[ev:{marker_id}]]" in table
+        assert marker_id in by_id, marker_id
+    assert by_id["value-1"].page == 124
+    assert by_id["value-1"].doc_id == "doc"  # the molecule's source_doc wins
+    # A reading with no page falls back to the drawing's page.
+    assert by_id["value-2"].page == 81
+    assert by_id["structure-1"].page == 81
+    # Unmeasured molecules keep their structure citation too.
+    assert by_id["structure-1"].doc_id == "doc"

@@ -150,7 +150,11 @@ def setup_logging(
         log_dir: 日志文件目录，默认 <GLOBAL_APP_DIR>/logs
         console: 是否输出到控制台
         file: 是否输出到文件
+
+    The printed backend log never goes below INFO; the in-memory diagnostic
+    ring buffer still records DEBUG so error reports keep full context.
     """
+    level = max(int(level), logging.INFO)
     global _logger_initialized, _log_level
     if _logger_initialized:
         # 允许动态调整级别
@@ -239,14 +243,14 @@ def setup_logging(
                 logging.Formatter(_FILE_FORMAT, datefmt=_DATE_FORMAT)
             )
             root_logger.addHandler(file_handler)
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - file logging failure falls back to stderr
             # 文件日志初始化失败不影响运行，但要打一条控制台日志
             fallback = GuardedStreamHandler(sys.stderr)
             fallback.setFormatter(
                 logging.Formatter(_CONSOLE_FORMAT, datefmt=_DATE_FORMAT)
             )
             root_logger.addHandler(fallback)
-            root_logger.error(f"Failed to initialize file logging: {e}")
+            root_logger.error("Failed to initialize file logging: %s", e)
 
     # 诊断环形缓冲始终挂到 root logger;记录所有 DEBUG+ 信息,
     # 但只有被 mbforge_exception_handler 显式提升的 LogRecord 会带
@@ -257,8 +261,9 @@ def setup_logging(
     for logger_name in _ERROR_ONLY_LOGGER_PREFIXES:
         logging.getLogger(logger_name).setLevel(logging.ERROR)
     root_logger.info(
-        f"Logging initialized | level={logging.getLevelName(level)} | "
-        f"directory={log_dir}"
+        "Logging initialized | level=%s | directory=%s",
+        logging.getLevelName(level),
+        log_dir,
     )
 
 
@@ -333,7 +338,7 @@ class DiagnosticRingHandler(logging.Handler):
     调用 sys.stderr, 这里静默更稳妥)。
     """
 
-    def emit(self, record: logging.LogRecord) -> None:  # noqa: D401, A003
+    def emit(self, record: logging.LogRecord) -> None:
         try:
             global _diagnostic_seq
             payload = _record_to_diagnostic(record)
@@ -341,7 +346,7 @@ class DiagnosticRingHandler(logging.Handler):
                 _diagnostic_seq += 1
                 payload["seq"] = _diagnostic_seq
                 _diagnostic_buffer.append(payload)
-        except Exception:
+        except Exception:  # noqa: BLE001 - diagnostic sink must never raise into the logging path
             # 永远不要让日志缓冲把日志链路打断
             pass
 

@@ -97,8 +97,10 @@ def match_assay_heading(line: str) -> str | None:
     (``3. 稳定性测定步骤a. 将198 μL肝细胞…``) and generic numbered steps
     (``1. 材料与仪器``) stay body text.
     """
+    from mbforge.foundation.config import load_patent_rules
+
     stripped = _PARAGRAPH_MARKER_RE.sub("", line).strip()
-    if not stripped or len(stripped) > 45:
+    if not stripped or len(stripped) > load_patent_rules().assay_heading_max_chars:
         return None
     if _ASSAY_ENUM_RE.search(stripped) is None:
         return None
@@ -322,15 +324,42 @@ def parse_source_evidence_sections(
     return sections
 
 
+def section_ids_by_row(
+    rows: Sequence[Any],
+    doc_id: str,
+) -> list[str | None]:
+    """Assign each reading-order row to the section whose heading precedes it.
+
+    ``rows`` must be the canonical evidence order (page, reading order, bbox),
+    the same order :func:`parse_source_evidence_sections` consumes. A molecule
+    row is therefore owned by the example it is printed under: the last heading
+    at or before its position. Rows before the first heading (abstract, claims)
+    stay unassigned.
+    """
+    sections = parse_source_evidence_sections(rows, doc_id)
+    heading_sections = {
+        evidence_id: section.section_id
+        for section in sections
+        for evidence_id in section.title_evidence_ids
+    }
+    assigned: list[str | None] = []
+    current: str | None = None
+    for row in rows:
+        current = heading_sections.get(getattr(row, "evidence_id", ""), current)
+        assigned.append(current)
+    return assigned
+
+
 __all__ = [
-    "ParsedSection",
     "SECTION_KINDS",
     "_HEADING_RE",
+    "ParsedSection",
     "example_token",
     "match_assay_heading",
     "match_section_heading",
     "parse_source_evidence_sections",
     "section_id",
+    "section_ids_by_row",
     "section_role",
     "section_title",
 ]

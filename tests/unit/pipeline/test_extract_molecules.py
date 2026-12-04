@@ -71,6 +71,7 @@ def _patch_pdf_dependencies(monkeypatch: pytest.MonkeyPatch) -> dict:
     fake_recognition.smiles = "CCO"
     fake_recognition.esmiles = "CCO"
     fake_molparser.predict_batch.return_value = [fake_recognition]
+    fake_molparser.predict.return_value = fake_recognition
 
     monkeypatch.setitem(sys.modules, "pymupdf", fake_pymupdf)
     fake_mol_bbox = MagicMock()
@@ -148,9 +149,9 @@ def test_extract_molecules_from_pdf_mocked_backends(
     assert result.properties.get("role_context", "") == ""
     assert result.mol_img_path is not None
     assert Path(result.mol_img_path).is_file()
-    # Batch path: all crops for the page/doc are passed to predict_batch once.
-    mocks["molparser"].predict_batch.assert_called_once()
-    assert len(mocks["molparser"].predict_batch.call_args[0][0]) == 1
+    # A one-item request takes the backend's singular path through the
+    # inference facade; larger batches use predict_batch.
+    mocks["molparser"].predict.assert_called_once()
 
 
 def test_extract_molecules_from_pdf_yields_nothing_without_work_to_do(
@@ -364,8 +365,9 @@ def test_extract_molecules_from_pdf_bounds_molparser_batches(
     """Crops are inferred in bounded batches and released after each batch.
 
     With a configured batch size of 2 and five molecules, predict_batch sees
-    batch sizes [2, 2, 1], every crop image is closed after its batch, and all
-    five extraction results are still produced in order.
+    batch sizes [2, 2] and the final single crop takes predict's singular path;
+    every crop image is closed after its batch, and all five extraction
+    results are still produced in order.
     """
     mocks = _patch_pdf_dependencies(monkeypatch)
 
@@ -396,15 +398,24 @@ def test_extract_molecules_from_pdf_bounds_molparser_batches(
     ]
 
     batch_sizes: list[int] = []
+    single_calls: list[int] = []
 
-    def _predict_batch(images: list[Image.Image]) -> list[MagicMock]:
-        batch_sizes.append(len(images))
+    def _scribe() -> MagicMock:
         scribe = MagicMock()
         scribe.smiles = "CCO"
         scribe.esmiles = "CCO"
-        return [scribe for _ in images]
+        return scribe
+
+    def _predict_batch(images: list[Image.Image]) -> list[MagicMock]:
+        batch_sizes.append(len(images))
+        return [_scribe() for _ in images]
+
+    def _predict(_image: Image.Image) -> MagicMock:
+        single_calls.append(1)
+        return _scribe()
 
     mocks["molparser"].predict_batch.side_effect = _predict_batch
+    mocks["molparser"].predict.side_effect = _predict
 
     closed_crops: list[Image.Image] = []
     original_close = Image.Image.close
@@ -436,7 +447,8 @@ def test_extract_molecules_from_pdf_bounds_molparser_batches(
 
         results = extract_molecules_from_pdf(pdf_path, str(tmp_path), "doc-1")
 
-    assert batch_sizes == [2, 2, 1]
+    assert batch_sizes == [2, 2]
+    assert single_calls == [1]
     assert len(results) == 5
     assert [r.page_idx for r in results] == [0, 0, 0, 0, 0]
     assert all(r.esmiles == "CCO" for r in results)
@@ -501,7 +513,7 @@ def test_extract_molecules_from_pdf_archives_expanded_moldet_crop(
         assert saved.height > 4
     # MolParser path unchanged: it got the untouched 4x4 detected crop,
     # not the larger archived image.
-    received = mocks["molparser"].predict_batch.call_args[0][0][0]
+    received = mocks["molparser"].predict.call_args[0][0]
     assert received.size == (4, 4)
 
 
@@ -641,6 +653,9 @@ def test_extract_molecules_from_pdf_batches_page_rois_and_falls_back(
         mock_detector = MagicMock()
         mock_detector.is_available.return_value = True
         mock_detector_cls.return_value = mock_detector
+        mock_single.return_value = MoleculeResult(
+            bboxes=[MoleculeBbox(1, (0.1, 0.2, 0.9, 0.8), 0.95)]
+        )
 
         results = extract_molecules_from_pdf(
             pdf_path,
@@ -649,11 +664,9 @@ def test_extract_molecules_from_pdf_batches_page_rois_and_falls_back(
             ocr_spans_by_page=ocr_spans_by_page,
         )
 
-    mock_batch.assert_called_once()
-    roi_images = mock_batch.call_args[0][0]
-    assert len(roi_images) == 1  # the page's single figure ROI
-    assert mock_batch.call_args[1]["detector"] is mock_detector
-    mock_single.assert_not_called()
+    mock_single.assert_called_once()
+    mock_batch.assert_not_called()
+    assert mock_single.call_args[1]["detector"] is mock_detector
 
     assert len(results) == 1
     result = results[0]
@@ -662,8 +675,11 @@ def test_extract_molecules_from_pdf_batches_page_rois_and_falls_back(
     assert result.esmiles == "CCO"
     # ROI (0,5,5,10 px of the 10x10 page) + ROI-local (0.1,0.2,0.9,0.8)
     # → page px (0.5,6,4.5,9) → PDF-space bbox (lower-left origin).
+    # The frame is the render's own pixels/DPI, not the fixture's declared page
+    # size: that is the frame the layout regions live in, and both consumers of
+    # one detection must land on the same numbers or the evidence id differs.
     # A tuple, not a list: the bbox is a location identity used as a dict key.
-    assert result.bbox_pdf == (0.0, 79.2, 244.8, 316.8)
+    assert result.bbox_pdf == (0.18, 0.36, 1.62, 1.44)
 
     # ROI detection that yields no molecules still runs full-page MolDet.
     with (
@@ -678,7 +694,7 @@ def test_extract_molecules_from_pdf_batches_page_rois_and_falls_back(
         ) as mock_batch,
         patch(
             "mbforge.foundation.inference.moldet_v2_ft.detect_molecules",
-            return_value=mocks["detect"],
+            side_effect=[MoleculeResult(bboxes=[]), mocks["detect"]],
         ) as mock_single,
         patch(
             "mbforge.service.pipeline.detection.image_preprocessing.split_molecule_crop",
@@ -696,8 +712,82 @@ def test_extract_molecules_from_pdf_batches_page_rois_and_falls_back(
             ocr_spans_by_page=ocr_spans_by_page,
         )
 
-    mock_batch.assert_called_once()
-    mock_single.assert_called_once()
+    mock_batch.assert_not_called()
+    assert mock_single.call_count == 2
     assert len(results) == 1
     assert results[0].page_idx == 0
     assert results[0].moldet_conf == 0.95
+
+
+def test_one_printed_number_never_names_two_drawings_from_their_own_slots(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A number two drawings both read names neither, whatever the OCR timing.
+
+    The label OCR runs on its own pool, so a crop's slot may be filled before
+    or after the MolParser batch builds its result. Naming from that slot made
+    the designation depend on the race — and bypassed the page pass that decides
+    which drawing owns a printed number (measured: 3 of 806 molecules named on
+    one run and unnamed on the next, identical crops and geometry; and two
+    drawings carrying the same number). The OCR task is completed synchronously
+    here, so "the label read won the race" is the deterministic case and the
+    page pass's ownership rule is what the assertion protects.
+    """
+    from types import SimpleNamespace
+
+    from mbforge.server.process.tasks import tasks as task_manager
+
+    mocks = _patch_pdf_dependencies(monkeypatch)
+
+    pdf_path = str(tmp_path / "dummy.pdf")
+    Path(pdf_path).write_text("dummy")
+
+    # Ink everywhere: both drawings get a label window that clears the
+    # foreground gate, so both really do read ``1``.
+    _setup_fake_page(mocks, blocks=[], dark_rect=(0, 0, 10, 10))
+    mocks["detect"].bboxes = [
+        _mol_bbox([0.0, 0.0, 0.5, 0.5]),
+        _mol_bbox([0.5, 0.5, 1.0, 1.0]),
+    ]
+    mocks["molparser"].predict_batch.side_effect = lambda images: [
+        mocks["scribe"] for _ in images
+    ]
+
+    def _submit_now(pool, fn, *args, name=None, on_done=None):
+        value = fn(*args)
+        handle = SimpleNamespace(done=lambda: True, result=lambda timeout=None: value)
+        if on_done is not None:
+            on_done(handle)
+        return handle
+
+    monkeypatch.setattr(task_manager, "submit", _submit_now)
+
+    with (
+        patch("mbforge.foundation.inference.molparser", new=mocks["molparser"]),
+        patch(
+            "mbforge.foundation.inference.moldet_v2_ft.MolDetv2Detector"
+        ) as mock_detector_cls,
+        patch("mbforge.server.resource_manager.ResourceManager"),
+        patch(
+            "mbforge.foundation.inference.moldet_v2_ft.detect_molecules",
+            return_value=mocks["detect"],
+        ),
+        patch(
+            "mbforge.service.pipeline.detection.image_preprocessing.split_molecule_crop",
+            side_effect=_fake_split_with_empty_mask,
+        ),
+        patch(
+            "mbforge.foundation.inference.ocr.crop_labels.extract_label_reads",
+            return_value=[("1", 0.95, (0, 0, 10, 3), True)],
+        ),
+    ):
+        mock_detector = MagicMock()
+        mock_detector.is_available.return_value = True
+        mock_detector_cls.return_value = mock_detector
+
+        results = extract_molecules_from_pdf(pdf_path, str(tmp_path), "doc-1")
+
+    assert len(results) == 2
+    assert [result.name for result in results if result.name] == []
+    for result in results:
+        assert result.properties["ocr_labels_unassigned"] == ["1"]

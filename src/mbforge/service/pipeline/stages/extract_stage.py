@@ -1,23 +1,19 @@
-"""Stage 1: Extract page layout, text and molecules with the local producers.
+"""Stage 1: Extract page layout, text and molecules in one scan.
 
-Two producers read the PDF from their own handles and run concurrently:
+One producer reads the PDF (:mod:`mbforge.service.pipeline.detection.extraction`):
+each page is rendered once at ``moldet.detection_dpi``, MolDet runs once, and
+those same boxes both mask the drawings out of Hiro-Layout's text/table
+recognition (:mod:`mbforge.service.pipeline.layout.parse`) and cut the crops
+MolParser reads into SMILES / E-SMILES, archiving them under the staging
+directory.
 
-- the **layout producer** renders every page once at the layout zoom and runs
-  Hiro-Layout plus layout-guided text and table recognition
-  (:mod:`mbforge.service.pipeline.layout.parse`);
-- the **molecule pass** renders every page at ``moldet.detection_dpi``, runs
-  MolDet and reads each box into SMILES / E-SMILES with MolParser, archiving
-  its crops under the staging directory
-  (:mod:`mbforge.service.pipeline.detection.extraction`).
-
-Both feed the single piece of work this stage owns: minting the canonical
-``SourceEvidence`` rows and persisting them.  There is no intermediate branch
-artifact — SQL is the only evidence store.
+The stage's own work is minting the canonical ``SourceEvidence`` rows and
+persisting them. There is no intermediate branch artifact — SQL is the only
+evidence store.
 """
 
 from __future__ import annotations
 
-from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 from mbforge.foundation.logger import get_logger
@@ -25,9 +21,6 @@ from mbforge.service.pipeline.cancellation import (
     TaskCancelledError,
     default_registry,
     make_cancel_check,
-)
-from mbforge.service.pipeline.detection.normalization import (
-    resolve_repeated_print_labels,
 )
 from mbforge.service.pipeline.run.context import PipelineContext
 from mbforge.service.pipeline.stage import PipelineErrorCode, StageResult, register
@@ -62,107 +55,8 @@ def _recognition_failure(results: list[Any], candidates: list[Any]) -> str | Non
     )
 
 
-def _name_drawings_from_page_text(
-    results: list[Any],
-    pages: list[Any],
-    page_heights: dict[int, float],
-) -> int:
-    """Give every drawing the number the page prints beside it.
-
-    The molecule pass reads a compound number off the crop around a drawing, and
-    a number printed in the margin never reaches that crop: a US application
-    prints its compound list as ``[drawing][A-5]``. The page's own text has the
-    number, with its position, so the drawing is named from there.
-
-    Only drawings the crop pass left unnamed are considered, and only a number
-    that names no drawing already is used.
-    """
-    from mbforge.domain.patent import designation_key
-    from mbforge.service.pipeline.detection.text_label_assignment import (
-        assign_text_labels,
-        page_designations,
-        to_top_down,
-    )
-
-    by_page: dict[int, list[Any]] = {}
-    for result in results:
-        if result.page_idx is None or result.bbox_pdf is None:
-            continue
-        by_page.setdefault(result.page_idx + 1, []).append(result)
-
-    named = 0
-    for page in pages:
-        page_results = by_page.get(page.page_num, [])
-        height = page_heights.get(page.page_num)
-        if not page_results or not height:
-            continue
-        free = [result for result in page_results if not str(result.name).strip()]
-        if not free:
-            continue
-        taken = {
-            designation_key(str(result.name))
-            for result in page_results
-            if str(result.name).strip()
-        }
-        designations = [
-            designation
-            for designation in page_designations(page.regions, height)
-            if designation_key(designation.text) not in taken
-        ]
-        if not designations:
-            continue
-        structures = [
-            (str(index), to_top_down(result.bbox_pdf, height))
-            for index, result in enumerate(free)
-        ]
-        assignment = assign_text_labels(structures, designations)
-        for token, structure_id in assignment.assignments.items():
-            key = designation_key(token)
-            if not key or key in taken:
-                continue
-            taken.add(key)
-            result = free[int(structure_id)]
-            result.name = key
-            result.properties["ocr_labels"] = [key]
-            result.properties["ocr_labels_primary"] = key
-            result.properties["label_source"] = "page_text"
-            named += 1
-    return named
-
-
-def _detect_molecules(ctx: PipelineContext) -> dict[str, Any]:
-    """Run the molecule pass and return its raw results plus stats.
-
-    Never fatal: a failure records the reason in the returned stats and leaves
-    the document with page text and layout only, which is strictly better than
-    publishing nothing at all. Crops are archived into the staging directory so
-    the artifact can reference them by library-relative path.
-    """
-    from mbforge.service.pipeline.detection.extraction import (
-        extract_molecules_from_pdf,
-    )
-
-    try:
-        image_results = extract_molecules_from_pdf(
-            str(ctx.pdf_path),
-            str(ctx.library_root),
-            ctx.doc_id,
-            cancel_check=make_cancel_check(default_registry, ctx.task_id),
-            staging_dir=str(ctx.staging_dir) if ctx.staging_dir is not None else None,
-        )
-    except TaskCancelledError:
-        raise
-    except Exception as exc:
-        logger.warning("Molecule extraction failed for %s: %s", ctx.doc_id, exc)
-        return {
-            "molecule_count": 0,
-            "rejected_count": 0,
-            "skipped": True,
-            "reason": f"extraction_failed: {exc}",
-            "error": f"extraction_failed: {exc}",
-            "results": [],
-        }
-
+def _molecule_stats(image_results: list[Any]) -> dict[str, Any]:
+    """The molecule half of the single producer's output, as stage stats."""
     if not image_results:
         return {
             "molecule_count": 0,
@@ -171,7 +65,6 @@ def _detect_molecules(ctx: PipelineContext) -> dict[str, Any]:
             "reason": "no molecule images detected",
             "results": [],
         }
-
     return {
         "molecule_count": len(image_results),
         "rejected_count": 0,
@@ -183,6 +76,7 @@ def _detect_molecules(ctx: PipelineContext) -> dict[str, Any]:
 @register
 class ExtractStage:
     name = "extract"
+    needs_pages = True
     """Stage 1: Extract page layout, text and molecules."""
 
     def execute(self, ctx: PipelineContext) -> StageResult:
@@ -195,20 +89,15 @@ class ExtractStage:
             ctx.candidates: list[Molecule] — always empty; candidates are
                 rebuilt from SQL at Markdown/Patent.
         """
-        if not ctx.run_id:
-            return StageResult(
-                stage="extract",
-                status="error",
-                message="Missing extract branch context",
-                error_code=PipelineErrorCode.MISSING_CONTEXT,
-                recoverable=False,
-            )
         try:
             from mbforge.foundation.config import load_global_config
             from mbforge.service.pipeline.artifacts.evidence_join import (
                 _candidates_from_evidence,
                 mint_evidence,
                 page_frames_from_pdf,
+            )
+            from mbforge.service.pipeline.detection.drawing_labels import (
+                resolve_drawing_labels,
             )
             from mbforge.service.pipeline.detection.structure_role import (
                 classify_structure_role,
@@ -217,47 +106,36 @@ class ExtractStage:
                 build_label_anchors,
                 build_page_geometry,
             )
-            from mbforge.service.pipeline.extract.text import extract_layout_text
+            from mbforge.service.pipeline.extract.text import extract_document
             from mbforge.service.ports import get_repositories
 
             layout_config = load_global_config().layout
 
-            with ThreadPoolExecutor(max_workers=2) as pool:
-                layout_future = pool.submit(
-                    extract_layout_text,
-                    str(ctx.pdf_path),
-                    doc_id=ctx.doc_id,
-                    layout_config=layout_config.model_dump(),
-                    cancel_check=make_cancel_check(default_registry, ctx.task_id),
-                )
-                molecules_future = pool.submit(_detect_molecules, ctx)
-                # The layout producer owns the document: without page text there
-                # is no evidence at all, so its failure is fatal.
-                ctx.extracted = layout_future.result()
-                molecule_stats = molecules_future.result()
+            # One producer, one render and one MolDet scan per page: the same
+            # boxes mask the drawings out of text/table recognition and cut the
+            # crops MolParser reads, so a [MOL:n] token and the molecule it
+            # names can never come from two different detections.
+            ctx.extracted, image_results = extract_document(
+                str(ctx.pdf_path),
+                doc_id=ctx.doc_id,
+                library_root=str(ctx.library_root),
+                layout_config=layout_config.model_dump(),
+                cancel_check=make_cancel_check(default_registry, ctx.task_id),
+                staging_dir=(
+                    str(ctx.staging_dir) if ctx.staging_dir is not None else None
+                ),
+            )
+            molecule_stats = _molecule_stats(image_results)
 
             ctx.molecule_stats = molecule_stats
             ctx.candidates = []
 
             frames = page_frames_from_pdf(ctx.pdf_path)
-            repeated = resolve_repeated_print_labels(
-                list(molecule_stats.get("results", []))
-            )
-            if repeated:
-                logger.info(
-                    "Named %d drawings from a number printed on the same "
-                    "compound twice",
-                    repeated,
-                )
-            named_from_text = _name_drawings_from_page_text(
+            resolve_drawing_labels(
                 list(molecule_stats.get("results", [])),
                 list(ctx.extracted.pages),
                 {frame.page: frame.height for frame in frames},
             )
-            if named_from_text:
-                logger.info(
-                    "Named %d drawings from the page's own text", named_from_text
-                )
 
             evidence = mint_evidence(
                 ctx.extracted,
@@ -281,6 +159,18 @@ class ExtractStage:
 
             repositories = get_repositories(ctx.library_root)
             ctx.source_evidence_count = repositories.evidence.persist(evidence)
+            from mbforge.service.pipeline.persist.table_cells import (
+                persist_table_cells,
+            )
+
+            table_cell_count, table_cell_review_count = persist_table_cells(
+                repositories, ctx.extracted, ctx.doc_id
+            )
+            from mbforge.service.pipeline.artifacts.candidate_cache import (
+                save_candidate_cache,
+            )
+
+            save_candidate_cache(ctx.staging_dir, ctx.doc_id, evidence, candidates)
             # ADR 0001: persist the printed-designation anchor index beside the
             # evidence it cites, so association becomes a lookup instead of an
             # in-memory rebuild. Derived from the same evidence rows, so each
@@ -307,6 +197,30 @@ class ExtractStage:
                     if c.properties.get("structure_role") == "complete"
                 ],
             )
+
+            # Descriptive facts the workbench shows as tags: the front page's
+            # text layer and language. A scan's language comes from its
+            # publication jurisdiction, not from OCR of the scanned page.
+            from mbforge.service.use_cases.documents.front_page import (
+                probe_front_page,
+            )
+            from mbforge.service.use_cases.documents.library import LibraryStore
+
+            store = LibraryStore.get(ctx.library_root)
+            document = store.load_document(ctx.doc_id)
+            reference = (document.title or document.file_name) if document else ""
+            store.update_document_metadata(
+                ctx.doc_id,
+                probe_front_page(
+                    ctx.pdf_path,
+                    reference=reference,
+                    body_text=ctx.extracted.raw_text,
+                ),
+            )
+            # Family detection, second pass: the import path read only a native
+            # text layer, and a scanned member (TW/KR/CN are scans) has none. The
+            # model is loaded by now, so the scanned pages can be read too.
+            store.detect_family(ctx.doc_id, allow_ocr=True)
 
             molecule_count = molecule_stats.get("molecule_count", 0)
             logger.info(
@@ -346,6 +260,8 @@ class ExtractStage:
                     "rejected_count": molecule_stats.get("rejected_count", 0),
                     "skipped": molecule_stats.get("skipped", False),
                     "source_evidence_count": ctx.source_evidence_count,
+                    "table_cell_count": table_cell_count,
+                    "table_cell_review_count": table_cell_review_count,
                     "label_anchor_count": anchor_count,
                     "tool_stats": molecule_stats.get("tool_stats", {}),
                 },
@@ -356,9 +272,7 @@ class ExtractStage:
             # error code; never report it as a PDF parse failure.
             raise
         except Exception as e:
-            logger.error(
-                "Text extraction failed for %s: %s", ctx.doc_id, e, exc_info=True
-            )
+            logger.exception("Text extraction failed for %s: %s", ctx.doc_id, e)
             from mbforge.service.pipeline.layout.parse import LayoutUnavailableError
 
             if isinstance(e, StructureRecognitionError):

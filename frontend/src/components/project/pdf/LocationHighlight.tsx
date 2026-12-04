@@ -3,6 +3,7 @@ import { pdfToCss } from '@/utils/pdf'
 export default function LocationHighlight({
   bbox,
   pageInfo,
+  label,
 }: {
   bbox: [number, number, number, number]
   pageInfo: {
@@ -12,6 +13,7 @@ export default function LocationHighlight({
     originalHeight: number
     scale: number
   }
+  label?: string
 }) {
   const box = pdfToCss(
     bbox,
@@ -46,6 +48,28 @@ export default function LocationHighlight({
           boxShadow: '0 0 0 3px color-mix(in srgb, var(--accent) 24%, transparent)',
         }}
       />
+      {label && (
+        <span
+          style={{
+            position: 'absolute',
+            left: box.x,
+            top: Math.max(0, box.y - 22),
+            maxWidth: Math.max(0, pageInfo.width - box.x),
+            overflow: 'hidden',
+            padding: '2px 6px',
+            borderRadius: 3,
+            background: 'var(--accent)',
+            color: 'var(--media-paper)',
+            fontSize: 11,
+            fontWeight: 600,
+            lineHeight: 1.4,
+            whiteSpace: 'nowrap',
+            textOverflow: 'ellipsis',
+          }}
+        >
+          {label}
+        </span>
+      )}
     </div>
   )
 }

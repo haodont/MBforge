@@ -1,35 +1,35 @@
 """SQLite repository implementations.
 
-This module is the only application-facing construction point for the legacy
-``DatabaseManager``.  Use cases receive the small repository port instead of
-importing the concrete manager directly.  The manager remains here because it
-still contains the schema and connection lifecycle implementation.
+This module is the composition point for a library's persistence adapters.
+A domain whose methods are store functions bound to one library root uses
+:class:`BoundStore`; the database and review repositories own a connection
+lifecycle, so they stay explicit. Application code receives the protocols in
+:mod:`mbforge.ports.repositories`, never these classes.
 """
 
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
-from mbforge.contracts.measurement import (
-    MeasurementDatasetStats,
-    MeasurementQuery,
-)
 from mbforge.db import (
     detection_store,
     document_backup,
     document_records,
     label_anchor_store,
-    measurement_store,
+    measurements,
     molecule_candidates,
-    molecule_store,
+    molecules,
     patent_analysis_store,
     review_store,
     source_evidence,
+    table_cell_ocr,
 )
 from mbforge.db.review_audit import (
     insert_review_item,
@@ -37,14 +37,107 @@ from mbforge.db.review_audit import (
 )
 from mbforge.db.sqlite.database import (
     DatabaseManager,
-    record_ingest_event,
+    record_job_event,
 )
-from mbforge.domain.evidence import SourceEvidence
-from mbforge.domain.relation import LabelAnchor, PageGeometry
+from mbforge.db.sqlite.molecule_index import (
+    delete_document_molecule_data,
+    delete_molecule_from_mol_search,
+    delete_molecule_records,
+    sync_molecule_fingerprint,
+    sync_molecule_to_mol_search,
+)
+from mbforge.db.sqlite.orphans import (
+    reap_orphaned_document_data as _reap_orphaned_document_data,
+)
 from mbforge.ports.repositories import (
+    AnchorRepository,
+    ArtifactStore,
     DatabaseRepository,
+    DocumentRepository,
+    EvidenceRepository,
     LibraryRepositories,
+    MeasurementRepository,
+    MoleculeRepository,
+    PatentAnalysisRepository,
+    ReviewRepository,
 )
+
+#: Molecule-domain operations that live in a detection or candidate module.
+_MOLECULE_EXTRAS: dict[str, Callable[..., Any]] = {
+    "load_detections": detection_store.load_detections,
+    "save_detections": detection_store.save_detections,
+    "detection_counts": detection_store.detection_counts,
+    "clear_detections": detection_store.clear_detections,
+    "persist_candidates": molecule_candidates.persist_candidates,
+    "replace_document_candidates": molecule_candidates.replace_document_candidates,
+}
+
+#: Measurement reads answered from the molecule detection tables.
+_MEASUREMENT_EXTRAS: dict[str, Callable[..., Any]] = {
+    "document_detection_count": molecules.detections.document_detection_count,
+    "document_label_numbers": molecules.designations.document_label_numbers,
+    "label_evidence_pages": molecules.detections.detection_pages,
+}
+
+
+#: Protocol method → store function where the two names differ.
+_EVIDENCE_ALIASES: dict[str, str] = {
+    "persist": "persist_source_evidence",
+    "get": "get_source_evidence",
+    "search": "search_source_evidence",
+    "list": "list_source_evidence",
+    "at": "source_evidence_at",
+}
+_ANCHOR_ALIASES: dict[str, str] = {
+    "persist": "persist_label_anchors",
+    "coverage": "anchor_coverage",
+}
+_PATENT_ALIASES: dict[str, str] = {
+    "load": "load_state",
+    "commit": "commit_document_facts",
+}
+_MEASUREMENT_ALIASES: dict[str, str] = {
+    "list": "list_measurements",
+    "stats": "dataset_stats",
+    "attributions_for": "list_attributions_for",
+}
+
+
+class BoundStore:
+    """A set of store modules with one library root bound as the first argument.
+
+    The typed contract is the protocol in ``mbforge.ports.repositories``; this
+    adapter only removes one forwarding method per store function. Every bound
+    operation takes ``library_root`` first, so the call is ``fn(root, *args)``.
+    ``aliases`` maps a protocol method to a differently named store function.
+    """
+
+    __slots__ = ("_aliases", "_extra", "_modules", "_root")
+
+    def __init__(
+        self,
+        root: Path,
+        *modules: ModuleType,
+        extra: Mapping[str, Callable[..., Any]] | None = None,
+        aliases: Mapping[str, str] | None = None,
+    ) -> None:
+        self._root = root
+        self._modules = modules
+        self._extra = dict(extra or {})
+        self._aliases = dict(aliases or {})
+
+    def __getattr__(self, name: str) -> Callable[..., Any]:
+        if name.startswith("__"):
+            raise AttributeError(name)
+        store_name = self._aliases.get(name, name)
+        for module in self._modules:
+            target = getattr(module, store_name, None)
+            if callable(target):
+                return partial(target, self._root)
+        target = self._extra.get(name)
+        if target is not None:
+            return partial(target, self._root)
+        raise AttributeError(f"{name!r} is not a store operation")
 
 
 @dataclass
@@ -70,232 +163,30 @@ class SqliteDatabaseRepository:
             pass
 
     def delete_molecule_records(self, conn: Any, mol_ids: Iterable[str]) -> int:
-        return DatabaseManager.delete_molecule_records(conn, mol_ids)
+        return delete_molecule_records(conn, mol_ids)
 
     def delete_molecule_from_mol_search(self, conn: Any, mol_id: str) -> None:
-        DatabaseManager.delete_molecule_from_mol_search(conn, mol_id)
+        delete_molecule_from_mol_search(conn, mol_id)
 
     def sync_molecule_to_mol_search(self, conn: Any, mol_id: str) -> None:
-        DatabaseManager.sync_molecule_to_mol_search(conn, mol_id)
+        sync_molecule_to_mol_search(conn, mol_id)
 
     def sync_molecule_fingerprint(self, conn: Any, mol_id: str) -> None:
-        DatabaseManager.sync_molecule_fingerprint(conn, mol_id)
+        sync_molecule_fingerprint(conn, mol_id)
 
     def delete_document_molecule_data(self, doc_id: str) -> int:
         with self._manager.connection() as conn:
-            return DatabaseManager.delete_document_molecule_data(conn, doc_id)
+            return delete_document_molecule_data(conn, doc_id)
 
-    def record_ingest_event(self, **kwargs: Any) -> None:
-        record_ingest_event(self._manager, **kwargs)
+    def reap_orphaned_document_data(self) -> dict[str, int]:
+        with self._manager.connection() as conn:
+            return _reap_orphaned_document_data(conn)
+
+    def record_job_event(self, **kwargs: Any) -> None:
+        record_job_event(self._manager, **kwargs)
 
     def snapshot_document(self, doc_id: str) -> dict[str, Any]:
         return document_backup.snapshot_doc_db(self._manager, doc_id)
-
-
-@dataclass
-class SqliteEvidenceRepository:
-    """Repository for the canonical SourceEvidence index."""
-
-    library_root: Path
-
-    def persist(self, evidence: Sequence[SourceEvidence] | object) -> int:
-        return source_evidence.persist_source_evidence(self.library_root, evidence)
-
-    def get(self, evidence_id: str) -> SourceEvidence | None:
-        return source_evidence.get_source_evidence(self.library_root, evidence_id)
-
-    def search(
-        self, query: str, *, doc_id: str = "", limit: int = 20, offset: int = 0
-    ) -> list[dict[str, object]]:
-        return source_evidence.search_source_evidence(
-            self.library_root, query, doc_id=doc_id, limit=limit, offset=offset
-        )
-
-    def list(
-        self,
-        doc_id: str,
-        *,
-        page: int | None = None,
-        kind: str | None = None,
-        limit: int | None = None,
-        offset: int = 0,
-    ) -> list[SourceEvidence]:
-        return source_evidence.list_source_evidence(
-            self.library_root,
-            doc_id,
-            page=page,
-            kind=kind,
-            limit=limit,
-            offset=offset,
-        )
-
-    def at(
-        self, doc_id: str, page: int, bbox: tuple[float, float, float, float]
-    ) -> list[SourceEvidence]:
-        return source_evidence.source_evidence_at(self.library_root, doc_id, page, bbox)
-
-    def molecule_metadata(
-        self, evidence_id: str, doc_id: str
-    ) -> tuple[str, str] | None:
-        return source_evidence.molecule_metadata(self.library_root, evidence_id, doc_id)
-
-    def update_molecule_raw_text(
-        self, evidence_id: str, doc_id: str, raw_text: str
-    ) -> int:
-        return source_evidence.update_molecule_raw_text(
-            self.library_root, evidence_id, doc_id, raw_text
-        )
-
-
-@dataclass
-class SqliteAnchorRepository:
-    """Repository for the ADR 0001 anchor index and page geometry."""
-
-    library_root: Path
-
-    def persist(
-        self,
-        doc_id: str,
-        anchors: Sequence[LabelAnchor],
-        geometry: Sequence[PageGeometry] = (),
-    ) -> int:
-        return label_anchor_store.persist_label_anchors(
-            self.library_root, doc_id, anchors, geometry
-        )
-
-    def coverage(self, doc_id: str | None = None) -> dict[str, object]:
-        return label_anchor_store.anchor_coverage(self.library_root, doc_id)
-
-
-@dataclass
-class SqliteMoleculeRepository:
-    """Repository for the molecule catalog (list, CRUD, search)."""
-
-    library_root: Path
-
-    def list_page(self, request: Any) -> dict[str, Any]:
-        return molecule_store.list_page(self.library_root, request)
-
-    def get_row(self, mol_id: str) -> dict[str, Any] | None:
-        return molecule_store.get_row(self.library_root, mol_id)
-
-    def find_row(self, canonical_smiles: str) -> dict[str, Any] | None:
-        return molecule_store.find_row(self.library_root, canonical_smiles)
-
-    def create(
-        self,
-        mol_id: str,
-        smiles: str,
-        esmiles: str | None,
-        name: str | None,
-        source_type: str | None,
-    ) -> None:
-        molecule_store.create(
-            self.library_root, mol_id, smiles, esmiles, name, source_type
-        )
-
-    def bulk_update_status(self, mol_ids: Sequence[str], status: str) -> int:
-        return molecule_store.bulk_update_status(self.library_root, mol_ids, status)
-
-    def update(self, mol_id: str, updates: dict[str, Any]) -> None:
-        molecule_store.update(self.library_root, mol_id, updates)
-
-    def list_corrections(self, mol_id: str) -> list[dict[str, Any]]:
-        return molecule_store.list_corrections(self.library_root, mol_id)
-
-    def delete(self, mol_ids: Sequence[str]) -> int:
-        return molecule_store.delete(self.library_root, mol_ids)
-
-    def stats(self) -> dict[str, Any]:
-        return molecule_store.stats(self.library_root)
-
-    def search_text(
-        self, query: str, top_k: int, *, doc_id: str = ""
-    ) -> list[dict[str, Any]]:
-        return molecule_store.search_text(
-            self.library_root, query, top_k, doc_id=doc_id
-        )
-
-    def search_substructure(
-        self, query_smiles: str, top_k: int, *, doc_id: str = ""
-    ) -> list[dict[str, Any]]:
-        return molecule_store.search_substructure(
-            self.library_root, query_smiles, top_k, doc_id=doc_id
-        )
-
-    def search_similarity(
-        self, query_smiles: str, top_k: int, threshold: float, *, doc_id: str = ""
-    ) -> list[dict[str, Any]]:
-        return molecule_store.search_similarity(
-            self.library_root, query_smiles, top_k, threshold, doc_id=doc_id
-        )
-
-    def detection_cache_matches(
-        self, doc_id: str, page: int, query_box: tuple[float, float, float, float]
-    ) -> list[dict[str, Any]]:
-        return molecule_store.detection_cache_matches(
-            self.library_root, doc_id, page, query_box
-        )
-
-    def identity_fields(self, mol_ids: Sequence[str]) -> dict[str, dict[str, Any]]:
-        return molecule_store.identity_fields(self.library_root, mol_ids)
-
-    def designated_structures(self, doc_id: str) -> list[dict[str, Any]]:
-        return molecule_store.designated_structures(self.library_root, doc_id)
-
-    def list_molecule_evidence(
-        self, canonical_smiles: Sequence[str]
-    ) -> list[dict[str, Any]]:
-        return molecule_store.list_molecule_evidence(
-            self.library_root, canonical_smiles
-        )
-
-    def evidence_for_molecules(
-        self, mol_ids: Sequence[str], canonicals: Sequence[str]
-    ) -> list[dict[str, Any]]:
-        return molecule_store.evidence_for_molecules(
-            self.library_root, mol_ids, canonicals
-        )
-
-    def load_detections(
-        self, doc_id: str, page: int | None = None
-    ) -> list[dict[str, Any]]:
-        return detection_store.load_detections(self.library_root, doc_id, page)
-
-    def save_detections(self, detections: Sequence[dict[str, Any]]) -> None:
-        detection_store.save_detections(self.library_root, detections)
-
-    def detection_counts(self) -> tuple[int, int]:
-        return detection_store.detection_counts(self.library_root)
-
-    def clear_detections(self, doc_id: str | None = None) -> int:
-        return detection_store.clear_detections(self.library_root, doc_id)
-
-    def molecules_for_recorrection(
-        self, doc_id: str | None = None
-    ) -> list[dict[str, Any]]:
-        return molecule_store.molecules_for_recorrection(self.library_root, doc_id)
-
-    def detections_for_molecules(self, mol_ids: Sequence[str]) -> list[dict[str, Any]]:
-        return molecule_store.detections_for_molecules(self.library_root, mol_ids)
-
-    def apply_corrections(self, updates: Sequence[dict[str, Any]]) -> None:
-        molecule_store.apply_corrections(self.library_root, updates)
-
-    def persist_candidates(self, doc_id: str, candidates: Sequence[Any]) -> int:
-        return molecule_candidates.persist_candidates(
-            self.library_root, doc_id, candidates
-        )
-
-    def replace_document_candidates(
-        self,
-        doc_id: str,
-        candidates: Sequence[Any],
-        activity_updates: Sequence[dict[str, Any]] | None = None,
-    ) -> int:
-        return molecule_candidates.replace_document_candidates(
-            self.library_root, doc_id, candidates, activity_updates
-        )
 
 
 @dataclass
@@ -379,7 +270,7 @@ class SqliteReviewRepository:
             review_store.set_molecule_name(conn, mol_id, name)
 
     def set_molecule_smiles(self, mol_id: str, smiles: str) -> None:
-        molecule_store.update(
+        molecules.catalog.update(
             self.library_root,
             mol_id,
             {"smiles": smiles},
@@ -389,68 +280,6 @@ class SqliteReviewRepository:
     def clear_all(self) -> dict[str, int]:
         with self._conn() as conn:
             return review_store.clear_all(conn)
-
-
-@dataclass
-class SqliteMeasurementRepository:
-    """Readings and attributions; a reading needs no structure to be stored."""
-
-    library_root: Path
-
-    def list(self, query: MeasurementQuery) -> list[dict[str, Any]]:
-        return measurement_store.list_measurements(self.library_root, query)
-
-    def attributions_for(
-        self, measurement_ids: Sequence[str]
-    ) -> dict[str, list[dict[str, Any]]]:
-        return measurement_store.list_attributions_for(
-            self.library_root, measurement_ids
-        )
-
-    def measurements_for_molecules(
-        self, mol_ids: Sequence[str]
-    ) -> dict[str, list[dict[str, Any]]]:
-        return measurement_store.measurements_for_molecules(
-            self.library_root, mol_ids
-        )
-
-    def stats(self, doc_id: str = "") -> MeasurementDatasetStats:
-        return measurement_store.dataset_stats(self.library_root, doc_id)
-
-    def unattributed_readings(self, doc_id: str = "") -> list[dict[str, Any]]:
-        return measurement_store.unattributed_readings(self.library_root, doc_id)
-
-    def document_detection_count(self, doc_id: str) -> int:
-        return molecule_store.document_detection_count(self.library_root, doc_id)
-
-    def document_label_numbers(self, doc_id: str) -> set[str]:
-        return molecule_store.document_label_numbers(self.library_root, doc_id)
-
-    def group_caption_designations(self, doc_id: str) -> set[str]:
-        return measurement_store.group_caption_designations(self.library_root, doc_id)
-
-    def unlabeled_structure_count(self, doc_id: str) -> int:
-        return measurement_store.unlabeled_structure_count(self.library_root, doc_id)
-
-    def bind_attribution(
-        self,
-        *,
-        measurement_id: str,
-        mol_id: str,
-        doc_id: str,
-        evidence_id: str = "",
-        method: str = "human",
-        confidence: float | None = None,
-    ) -> str:
-        return measurement_store.bind_attribution(
-            self.library_root,
-            measurement_id=measurement_id,
-            mol_id=mol_id,
-            doc_id=doc_id,
-            evidence_id=evidence_id,
-            method=method,
-            confidence=confidence,
-        )
 
 
 @dataclass
@@ -464,55 +293,6 @@ class FilesystemArtifactStore:
 
 
 @dataclass
-class SqliteDocumentRepository:
-    """Repository for the ``documents`` registry table."""
-
-    library_root: Path
-
-    def insert(self, record: dict[str, Any]) -> None:
-        document_records.insert(self.library_root, record)
-
-    def get(self, doc_id: str) -> dict[str, Any] | None:
-        return document_records.get(self.library_root, doc_id)
-
-    def find_by_filename(self, file_name: str) -> dict[str, Any] | None:
-        return document_records.find_by_filename(self.library_root, file_name)
-
-    def list_rows(
-        self, *, statuses: Sequence[str] | None = None
-    ) -> list[dict[str, Any]]:
-        return document_records.list_rows(self.library_root, statuses=statuses)
-
-    def count(self, *, statuses: Sequence[str] | None = None) -> int:
-        return document_records.count(self.library_root, statuses=statuses)
-
-    def update_status(self, doc_id: str, status: str) -> None:
-        document_records.update_status(self.library_root, doc_id, status)
-
-    def delete_many(self, doc_ids: Sequence[str]) -> None:
-        document_records.delete_many(self.library_root, doc_ids)
-
-
-@dataclass
-class SqlitePatentAnalysisRepository:
-    """Repository for the committed Patent-analysis state table."""
-
-    library_root: Path
-
-    def load(self, doc_id: str) -> dict[str, Any] | None:
-        return patent_analysis_store.load_state(self.library_root, doc_id)
-
-    def commit(self, **kwargs: Any) -> int:
-        return patent_analysis_store.commit_document_facts(self.library_root, **kwargs)
-
-    def clear_payload(self, doc_id: str) -> int:
-        return patent_analysis_store.clear_payload(self.library_root, doc_id)
-
-    def delete_document_state(self, doc_id: str) -> int:
-        return patent_analysis_store.delete_document_state(self.library_root, doc_id)
-
-
-@dataclass
 class SqliteRepositories(LibraryRepositories):
     """Repositories for one library root."""
 
@@ -520,42 +300,67 @@ class SqliteRepositories(LibraryRepositories):
     _database: SqliteDatabaseRepository
     _review: SqliteReviewRepository
     _artifacts: FilesystemArtifactStore
-    _patent_analysis: SqlitePatentAnalysisRepository
 
     @property
     def database(self) -> DatabaseRepository:
         return self._database
 
     @property
-    def documents(self) -> SqliteDocumentRepository:
-        return SqliteDocumentRepository(self.library_root)
+    def documents(self) -> DocumentRepository:
+        return BoundStore(self.library_root, document_records)
 
     @property
-    def evidence(self) -> SqliteEvidenceRepository:
-        return SqliteEvidenceRepository(self.library_root)
+    def evidence(self) -> EvidenceRepository:
+        return BoundStore(
+            self.library_root,
+            source_evidence,
+            table_cell_ocr,
+            aliases=_EVIDENCE_ALIASES,
+        )
 
     @property
-    def anchors(self) -> SqliteAnchorRepository:
-        return SqliteAnchorRepository(self.library_root)
+    def anchors(self) -> AnchorRepository:
+        return BoundStore(
+            self.library_root, label_anchor_store, aliases=_ANCHOR_ALIASES
+        )
 
     @property
-    def molecules(self) -> SqliteMoleculeRepository:
-        return SqliteMoleculeRepository(self.library_root)
+    def molecules(self) -> MoleculeRepository:
+        return BoundStore(
+            self.library_root,
+            molecules.catalog,
+            molecules.search,
+            molecules.detections,
+            molecules.designations,
+            molecules.corrections,
+            molecules.evidence,
+            extra=_MOLECULE_EXTRAS,
+        )
 
     @property
-    def measurements(self) -> SqliteMeasurementRepository:
-        return SqliteMeasurementRepository(self.library_root)
+    def measurements(self) -> MeasurementRepository:
+        return BoundStore(
+            self.library_root,
+            measurements.queries,
+            measurements.writes,
+            measurements.attribution,
+            measurements.captions,
+            extra=_MEASUREMENT_EXTRAS,
+            aliases=_MEASUREMENT_ALIASES,
+        )
 
     @property
-    def review(self) -> SqliteReviewRepository:
+    def review(self) -> ReviewRepository:
         return self._review
 
     @property
-    def patent_analysis(self) -> SqlitePatentAnalysisRepository:
-        return self._patent_analysis
+    def patent_analysis(self) -> PatentAnalysisRepository:
+        return BoundStore(
+            self.library_root, patent_analysis_store, aliases=_PATENT_ALIASES
+        )
 
     @property
-    def artifacts(self) -> FilesystemArtifactStore:
+    def artifacts(self) -> ArtifactStore:
         return self._artifacts
 
 
@@ -568,20 +373,14 @@ def create_repositories(library_root: str | Path) -> SqliteRepositories:
         SqliteDatabaseRepository(DatabaseManager.get(str(root))),
         SqliteReviewRepository(root),
         FilesystemArtifactStore(),
-        SqlitePatentAnalysisRepository(root),
     )
 
 
 __all__ = [
-    "SqliteDatabaseRepository",
-    "SqliteDocumentRepository",
-    "SqliteEvidenceRepository",
-    "SqliteAnchorRepository",
-    "SqliteMeasurementRepository",
-    "SqliteRepositories",
-    "SqliteMoleculeRepository",
-    "SqlitePatentAnalysisRepository",
-    "SqliteReviewRepository",
+    "BoundStore",
     "FilesystemArtifactStore",
+    "SqliteDatabaseRepository",
+    "SqliteRepositories",
+    "SqliteReviewRepository",
     "create_repositories",
 ]

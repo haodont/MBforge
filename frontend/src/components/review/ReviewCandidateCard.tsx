@@ -11,7 +11,7 @@ const imageStyle: React.CSSProperties = {
   objectFit: 'contain',
   border: '1px solid var(--border)',
   borderRadius: 6,
-  background: '#fff',
+  background: 'var(--media-paper)',
 }
 
 const unavailableStyle: React.CSSProperties = {
@@ -36,24 +36,20 @@ interface ReviewCandidateCardProps {
   docId: string
   libraryRoot: string | null
   candidate: DesignationUnboundCandidate
-  selected: boolean
-  onChoose: (molId: string) => void
   onOpenPdf: (page: number | null, bbox: ReviewBbox | null) => void
 }
 
 /**
- * One structure a reviewer can bind a printed reading to.
+ * One structure a printed reading could bind to.
  *
  * The crop is the printed drawing itself — the evidence a human needs — beside
  * the RDKit rendering of the same SMILES, so a wrong recognition is visible
- * instead of trusted.
+ * instead of trusted. The binding decision is made in the conversation.
  */
 export default function ReviewCandidateCard({
   docId,
   libraryRoot,
   candidate,
-  selected,
-  onChoose,
   onOpenPdf,
 }: ReviewCandidateCardProps) {
   const svgQuery = useSmilesToRdkitSvg(candidate.smiles)
@@ -64,20 +60,14 @@ export default function ReviewCandidateCard({
 
   return (
     <Card padding={12}>
-      <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer' }}>
-        <input
-          type="radio"
-          name={`unbound-${docId}`}
-          checked={selected}
-          onChange={() => onChoose(candidate.mol_id)}
-        />
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <strong>{candidate.name || candidate.mol_id}</strong>
         {candidate.page != null && (
           <span style={{ color: 'var(--text-secondary)', fontSize: 13 }}>
             第 {candidate.page} 页
           </span>
         )}
-      </label>
+      </div>
       <div style={{ display: 'flex', gap: 12, marginTop: 10 }}>
         <div style={{ flex: 1 }}>
           <div style={hintStyle}>来源结构图</div>

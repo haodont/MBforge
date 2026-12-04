@@ -143,7 +143,7 @@ class Molecule(JsonRecordMixin):
             fp = AllChem.GetMorganFingerprintAsBitVect(mol, 2, nBits=2048)
             arr = np.array(fp, dtype=np.uint8)
             return np.packbits(arr).tobytes()
-        except Exception:
+        except Exception:  # noqa: BLE001 - fingerprint is optional; any RDKit failure yields None
             return None
 
     # ── Derived chemical operations ─────────────────────────────
@@ -156,7 +156,7 @@ class Molecule(JsonRecordMixin):
             return False
         try:
             return Chem.MolFromSmiles(self.canonical_smiles.strip()) is not None
-        except Exception:
+        except Exception:  # noqa: BLE001 - validity probe answers False, never raises
             return False
 
     def similarity(self, other: Molecule) -> float:

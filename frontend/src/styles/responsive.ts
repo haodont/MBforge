@@ -79,17 +79,6 @@ export function useIsDesktop(): boolean {
   return useMediaQuery(`(min-width: ${BREAKPOINTS.lg}px)`)
 }
 
-/** Pick the grid column count for the active breakpoint. */
-export function useResponsiveColumns(
-  mobile: number,
-  tablet: number,
-  desktop: number,
-): number {
-  const isMobile = useIsMobile()
-  const isTablet = useIsTablet()
-  return isMobile ? mobile : isTablet ? tablet : desktop
-}
-
 // ============================================================================
 // 实用工具
 // ============================================================================
@@ -101,24 +90,4 @@ export function useResponsiveColumns(
 export function responsive<T>(values: { base?: T } & Partial<Record<Breakpoint, T>>): T | undefined {
   // React 组件中请用 useResponsive hook
   return values.base
-}
-
-/**
- * 容器查询：检测父容器宽度
- */
-export function useContainerWidth(ref: React.RefObject<HTMLElement>): number {
-  const [width, setWidth] = useState(0)
-
-  useEffect(() => {
-    const el = ref.current
-    const observer = new ResizeObserver((entries) => {
-      for (const entry of entries) {
-        setWidth(entry.contentRect.width)
-      }
-    })
-    observer.observe(el)
-    return () => observer.disconnect()
-  }, [ref])
-
-  return width
 }

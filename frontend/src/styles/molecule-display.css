@@ -42,15 +42,13 @@
   align-items: center;
   gap: 4px;
   padding: 2px 8px;
-  /* 功能性白底：badge 所在容器背景随使用场景变化，近不透明白底保证文字与状态点可读；深色主题由下方规则覆盖 */
-  background: rgba(255,255,255,0.9);
+  /* 功能性玻璃底：badge 所在容器背景随使用场景变化，需要一个不透明的浮层
+     保证文字与状态点可读，因此走 --surface-glass 而不是任何页面表面。 */
+  background: var(--surface-glass);
   border: 1px solid;
   border-radius: var(--radius-pill);
   font-size: var(--text-xs);
   font-weight: 600;
-}
-[data-theme="dark"] .mol-confidence-badge {
-  background: rgba(255,255,255,0.05);
 }
 .mol-confidence-dot {
   width: 6px;

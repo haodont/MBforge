@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from mbforge.db.measurement_store import (
+from mbforge.db.measurements.writes import (
     delete_document_measurements,
     insert_attributions_in_transaction,
     insert_measurements_in_transaction,
@@ -72,7 +72,7 @@ def commit_document_facts(
     db = DatabaseManager.get(str(library_root))
     db.initialize()
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
-    with db.transaction() as conn:
+    with db.connection() as conn:
         row = conn.execute(
             f"SELECT revision FROM {_TABLE} WHERE doc_id = ?", (doc_id,)
         ).fetchone()
@@ -83,9 +83,7 @@ def commit_document_facts(
                 f"expected {expected_revision}, found {current}"
             )
         revision = current + 1
-        persist_candidates_in_transaction(
-            conn, db, doc_id, candidates, activity_updates
-        )
+        persist_candidates_in_transaction(conn, doc_id, candidates, activity_updates)
         # Readings are stored independently of structure: the measured facts the
         # document printed must survive an association that could not resolve.
         # A human or agent link outlives a re-run; only the rule links this
@@ -128,7 +126,7 @@ def clear_payload(library_root: str | Path, doc_id: str) -> int:
     db = DatabaseManager.get(str(library_root))
     db.initialize()
     now = datetime.now(UTC).strftime("%Y-%m-%d %H:%M:%S")
-    with db.transaction() as conn:
+    with db.connection() as conn:
         row = conn.execute(
             f"SELECT revision FROM {_TABLE} WHERE doc_id = ?", (doc_id,)
         ).fetchone()

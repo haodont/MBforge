@@ -2,13 +2,13 @@ import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Badge, Button, CollapsibleSection, EmptyState, LoadingState } from '@/components/ui'
 import { useDocumentPatentFacts } from '@/api/query/hooks/useDocumentArtifacts'
-import { resolveDocumentEvidenceBatch } from '@/api/http/library'
+import { resolveDocumentEvidence } from '@/api/http/library'
 import type {
   PatentFactsCharacterization,
   PatentFactsSynthesisRoute,
 } from '@/api/http/library'
 import { showToast } from '@/hooks/useToast'
-import { getUserFacingError } from '@/utils/errors'
+import { AppError, getUserFacingError } from '@/utils/errors'
 
 /**
  * What the document itself says about one compound: its printed name, the spectra
@@ -76,15 +76,19 @@ export default function DocumentFactsSection({
     if (!docId || !onOpenPdf) return
     setOpening(true)
     try {
-      const rows = await resolveDocumentEvidenceBatch(docId, [evidenceId], libraryRoot)
-      const row = rows.find((candidate) => candidate.evidence_id === evidenceId)
+      const row = await resolveDocumentEvidence(docId, evidenceId, libraryRoot)
       onOpenPdf(
         docId,
-        row?.page ?? page,
-        row ? { x0: row.bbox[0], y0: row.bbox[1], x1: row.bbox[2], y1: row.bbox[3] } : null,
+        row.page,
+        { x0: row.bbox[0], y0: row.bbox[1], x1: row.bbox[2], y1: row.bbox[3] },
         evidenceId,
       )
     } catch (error) {
+      // A stale evidence id still opens the printed page; only the bbox is lost.
+      if (error instanceof AppError && error.context?.http_status === 404) {
+        onOpenPdf(docId, page, null, evidenceId)
+        return
+      }
       showToast({ message: getUserFacingError(error), type: 'error' })
     } finally {
       setOpening(false)

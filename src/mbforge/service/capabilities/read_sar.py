@@ -22,7 +22,6 @@ from mbforge.service.capabilities.registry import (
     CapabilityResult,
     register,
 )
-from mbforge.service.use_cases.documents.document_refs import short_doc_id
 from mbforge.service.use_cases.molecule.series import analyze_series
 
 
@@ -108,7 +107,6 @@ class SeriesMolecule(BaseModel):
     review_status: str = "pending"
     structure_role: str = ""
     source_doc: str | None = None
-    short_id: str = ""
     similarity: float | None = None
     #: The drawing this SMILES was read from — the structure half of a citation,
     #: beside the reading's ``evidence_ids``. Empty when the molecule has no
@@ -122,13 +120,25 @@ class SeriesMolecule(BaseModel):
     activities: list[SeriesActivity] = Field(default_factory=list)
 
 
+class TableEvidenceLocation(BaseModel):
+    """One citable id printed in the series result, with where it resolves."""
+
+    evidence_id: str
+    doc_id: str
+    page: int
+
+
 class AnalyzeSeriesOutput(BaseModel):
     doc_id: str = ""
-    short_id: str = ""
     query: str = ""
     requested_mode: Literal["auto", "text", "substructure", "similarity"] = "auto"
     resolved_mode: str = ""
     items: list[SeriesMolecule] = Field(default_factory=list)
+    #: Every citable id in the result — the structure source and each reading's
+    #: value source. Both formats carry it: the agent turns these into short
+    #: session refs, and the Markdown table's [[ev:...]] markers need them to
+    #: resolve into links. A table string alone is opaque to the harvester.
+    evidence_locations: list[TableEvidenceLocation] = Field(default_factory=list)
 
 
 class ActivityTableOutput(AnalyzeSeriesOutput):
@@ -149,6 +159,33 @@ class ActivityTableOutput(AnalyzeSeriesOutput):
     #: Molecules in scope that were omitted because no reading for the metric is
     #: attributed to them (``format=markdown`` pages over measured compounds).
     unmeasured: int = 0
+
+
+def _table_evidence_locations(
+    items: Sequence[SeriesMolecule], fallback_doc: str
+) -> list[TableEvidenceLocation]:
+    """Collect the ids the rendered table cites, keyed to a document and page."""
+    found: dict[str, TableEvidenceLocation] = {}
+
+    def add(evidence_id: str, doc_id: str, page: int | None) -> None:
+        if not evidence_id or page is None or evidence_id in found:
+            return
+        found[evidence_id] = TableEvidenceLocation(
+            evidence_id=evidence_id, doc_id=doc_id, page=page
+        )
+
+    for item in items:
+        doc = item.source_doc or fallback_doc
+        for activity in item.activities:
+            page = (
+                activity.page_num
+                if activity.page_num is not None
+                else item.structure_page
+            )
+            for evidence_id in activity.evidence_ids:
+                add(evidence_id, doc, page)
+        add(item.structure_evidence_id, doc, item.structure_page)
+    return list(found.values())
 
 
 _TABLE_COLUMNS = [
@@ -224,7 +261,7 @@ def render_series_table(
     for item in items:
         label = item.name or item.mol_id
         structure = _citations([item.structure_evidence_id])
-        doc_cell = [item.short_id] if multi_doc else []
+        doc_cell = [item.source_doc or ""] if multi_doc else []
         activities = _sorted_activities(item.activities)
         if not activities:
             without_reading.append(label)
@@ -233,8 +270,8 @@ def render_series_table(
             pending.append(
                 (
                     ("~", True, 0.0, label),
-                    doc_cell
-                    + [
+                    [
+                        *doc_cell,
                         label,
                         "",
                         "",
@@ -263,8 +300,8 @@ def render_series_table(
                         value if value is not None else 0.0,
                         label,
                     ),
-                    doc_cell
-                    + [
+                    [
+                        *doc_cell,
                         label,
                         activity.metric,
                         _value_text(activity),
@@ -299,28 +336,18 @@ async def analyze_series_capability(
         limit=request.limit,
         measured_only=request.format == "markdown",
     )
-    items = [
-        SeriesMolecule(
-            **{
-                **molecule,
-                "short_id": short_doc_id(molecule["source_doc"])
-                if molecule["source_doc"]
-                else "",
-            }
-        )
-        for molecule in result["items"]
-    ]
+    items = [SeriesMolecule(**molecule) for molecule in result["items"]]
     if request.format == "markdown":
         columns, rows, without_reading, table = render_series_table(items)
         return CapabilityResult(
             data=ActivityTableOutput(
                 doc_id=request.doc_id,
-                short_id=short_doc_id(request.doc_id) if request.doc_id else "",
                 columns=columns,
                 rows=rows,
                 table=table,
                 without_reading=without_reading,
                 unmeasured=result.get("unmeasured", 0),
+                evidence_locations=_table_evidence_locations(items, request.doc_id),
             ),
             truncated=result["truncated"],
             next_offset=result["next_offset"],
@@ -328,11 +355,11 @@ async def analyze_series_capability(
     return CapabilityResult(
         data=AnalyzeSeriesOutput(
             doc_id=request.doc_id,
-            short_id=short_doc_id(request.doc_id) if request.doc_id else "",
             query=request.query,
             requested_mode=request.mode,
             resolved_mode=result["resolved_mode"],
             items=items,
+            evidence_locations=_table_evidence_locations(items, request.doc_id),
         ),
         truncated=result["truncated"],
         next_offset=result["next_offset"],
@@ -357,7 +384,9 @@ register(
             "the structure evidence side by side, so a reply quotes the table "
             "instead of retyping SMILES and ids. A molecule without a reading for "
             "the requested metric keeps an empty-value row and is named in "
-            "`without_reading`."
+            "`without_reading`. `evidence_locations` carries each printed "
+            "citation's id, document and page so the agent can link the table's "
+            "[[ev:...]] markers — harvest it, do not paraphrase the ids."
         ),
         input_model=AnalyzeSeriesInput,
         output_model=AnalyzeSeriesOutput,

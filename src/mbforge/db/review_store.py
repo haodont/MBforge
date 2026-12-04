@@ -14,12 +14,11 @@ from typing import Any
 from mbforge.domain.review import ReviewNotFoundError
 from mbforge.foundation.files import safe_json_loads
 
-_QUEUE_SQL = """
-SELECT item_id AS id, kind, doc_id, page,
-       bbox_x0, bbox_y0, bbox_x1, bbox_y1, crop_relpath,
-       smiles, name, confidence, reasons, context_text, status,
-       payload, created_at, resolved_at
-FROM review_items
+_QUEUE_COLUMNS = """
+    item_id AS id, kind, doc_id, page,
+    bbox_x0, bbox_y0, bbox_x1, bbox_y1, crop_relpath,
+    smiles, name, confidence, reasons, context_text, status,
+    payload, created_at, resolved_at
 """
 
 
@@ -64,7 +63,7 @@ def list_queue(
     page_size: int = 50,
 ) -> tuple[list[dict[str, Any]], int]:
     """Return a paginated queue and its unpaged total."""
-    clauses = ["1=1"]
+    clauses: list[str] = []
     params: list[Any] = []
     if kind:
         clauses.append("kind = ?")
@@ -75,21 +74,27 @@ def list_queue(
     if doc_id:
         clauses.append("doc_id = ?")
         params.append(doc_id)
-    queue = f"SELECT * FROM ({_QUEUE_SQL}) AS unified WHERE {' AND '.join(clauses)}"
-    total = int(conn.execute(f"SELECT COUNT(*) FROM ({queue})", params).fetchone()[0])
+    where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+    total = int(
+        conn.execute(f"SELECT COUNT(*) FROM review_items{where}", params).fetchone()[0]
+    )
     rows = conn.execute(
-        f"{queue} ORDER BY created_at DESC, id LIMIT ? OFFSET ?",
-        params + [page_size, (page - 1) * page_size],
+        f"SELECT {_QUEUE_COLUMNS} FROM review_items{where} "
+        "ORDER BY CASE WHEN confidence IS NULL THEN 1 ELSE 0 END, "
+        "confidence ASC, created_at DESC, item_id LIMIT ? OFFSET ?",
+        [*params, page_size, (page - 1) * page_size],
     ).fetchall()
     return [_row_to_item(row) for row in rows], total
 
 
 def get_item(conn: Any, kind: str, item_id: str) -> dict[str, Any]:
-    items, _ = list_queue(conn, kind=kind, page=1, page_size=100000)
-    for item in items:
-        if item["id"] == item_id:
-            return item
-    raise ReviewNotFoundError(item_id)
+    row = conn.execute(
+        f"SELECT {_QUEUE_COLUMNS} FROM review_items WHERE item_id = ? AND kind = ?",
+        (item_id, kind),
+    ).fetchone()
+    if row is None:
+        raise ReviewNotFoundError(item_id)
+    return _row_to_item(row)
 
 
 def stats(conn: Any, doc_id: str | None = None) -> dict[str, Any]:
@@ -107,7 +112,7 @@ def stats(conn: Any, doc_id: str | None = None) -> dict[str, Any]:
     rows = conn.execute(
         f"""
         SELECT kind, status, COUNT(*) AS count
-        FROM ({_QUEUE_SQL}) AS unified{where}
+        FROM review_items{where}
         GROUP BY kind, status
         ORDER BY kind, status
         """,
@@ -184,18 +189,14 @@ def set_molecule_name(conn: Any, mol_id: str, name: str) -> None:
 
 def clear_all(conn: Any) -> dict[str, int]:
     """Delete every review queue row and its audit trail on ``conn``."""
-    item_ids = [
-        row[0] for row in conn.execute("SELECT item_id FROM review_items").fetchall()
-    ]
-    conn.execute("DELETE FROM review_items")
-    if item_ids:
-        placeholders = ",".join("?" for _ in item_ids)
-        conn.execute(
-            "DELETE FROM markush_decisions WHERE entity_type = 'review_item' "
-            f"AND entity_id IN ({placeholders})",
-            item_ids,
-        )
-    return {"deleted_items": len(item_ids)}
+    # Delete the audit rows while the queue still names them; a subquery avoids
+    # materializing every id (and the SQLite variable limit that comes with it).
+    conn.execute(
+        "DELETE FROM markush_decisions WHERE entity_type = 'review_item' "
+        "AND entity_id IN (SELECT item_id FROM review_items)"
+    )
+    cursor = conn.execute("DELETE FROM review_items")
+    return {"deleted_items": int(cursor.rowcount or 0)}
 
 
 __all__ = [

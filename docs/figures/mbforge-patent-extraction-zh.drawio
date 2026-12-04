@@ -1,0 +1,104 @@
+<mxfile host="Electron" modified="2026-12-03T00:00:00.000Z" agent="draw.io" version="32.7.4" type="device">
+  <diagram id="mbforge-patent-extraction-zh" name="专利事实提取（中文）">
+    <mxGraphModel dx="1600" dy="900" grid="0" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="1600" pageHeight="900" math="0" shadow="0" background="#FFFFFF">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+
+        <mxCell id="title" value="&lt;b&gt;专利事实提取：从 SQL 证据到构效事实&lt;/b&gt;" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=30;fontStyle=1;fontColor=#14213D;" vertex="1" parent="1">
+          <mxGeometry x="60" y="26" width="1480" height="48" as="geometry" />
+        </mxCell>
+        <mxCell id="subtitle" value="Patent 阶段是确定性的：只使用文档内证据；证据不足时显式弃权。" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=15;fontColor=#5B6B82;" vertex="1" parent="1">
+          <mxGeometry x="60" y="76" width="1480" height="26" as="geometry" />
+        </mxCell>
+        <mxCell id="pill" value="&lt;b&gt;单篇单遍处理&lt;/b&gt;  ·  不调用 LLM  ·  所有事实保留证据 ID" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EEF2F7;strokeColor=#C9D3E0;strokeWidth=1;fontFamily=Microsoft YaHei;fontSize=13;fontColor=#344563;align=left;spacingLeft=12;" vertex="1" parent="1">
+          <mxGeometry x="60" y="112" width="760" height="32" as="geometry" />
+        </mxCell>
+        <mxCell id="principle" value="&lt;b&gt;原则：证据不足 → 弃权，不猜测&lt;/b&gt;" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#E9F7EF;strokeColor=#4CAF50;strokeWidth=1.5;fontFamily=Microsoft YaHei;fontSize=13;fontColor=#1E6B3A;" vertex="1" parent="1">
+          <mxGeometry x="1160" y="112" width="320" height="32" as="geometry" />
+        </mxCell>
+
+        <mxCell id="sql" value="&lt;b&gt;SQL 源证据&lt;/b&gt;&lt;br&gt;版面 · 文本 · 表格&lt;br&gt;分子裁切与识别结果" style="shape=cylinder3;whiteSpace=wrap;html=1;boundedLbl=1;backgroundOutline=1;size=12;fillColor=#EEF1F5;strokeColor=#6F7C8A;strokeWidth=2;align=center;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=14;fontColor=#1B2A41;" vertex="1" parent="1">
+          <mxGeometry x="80" y="150" width="320" height="90" as="geometry" />
+        </mxCell>
+
+        <mxCell id="s1" value="&lt;b&gt;1 构建文档结构&lt;/b&gt;&lt;br&gt;实施例 / 制备例 / 测试例&lt;br&gt;表格 · 图 · 公式&lt;br&gt;标题归属" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EAF2FF;strokeColor=#4C7DF0;strokeWidth=2;align=left;verticalAlign=top;spacingLeft=14;spacingTop=12;fontFamily=Microsoft YaHei;fontSize=13;fontColor=#173A70;" vertex="1" parent="1">
+          <mxGeometry x="80" y="285" width="320" height="160" as="geometry" />
+        </mxCell>
+        <mxCell id="s2" value="&lt;b&gt;2 抽取活性读数&lt;/b&gt;&lt;br&gt;行 / 列 / 单元格&lt;br&gt;指标 · 值 · 单位&lt;br&gt;置信度与来源" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EAF7EF;strokeColor=#4E9A68;strokeWidth=2;align=left;verticalAlign=top;spacingLeft=14;spacingTop=12;fontFamily=Microsoft YaHei;fontSize=13;fontColor=#174A2C;" vertex="1" parent="1">
+          <mxGeometry x="440" y="285" width="320" height="160" as="geometry" />
+        </mxCell>
+        <mxCell id="s3" value="&lt;b&gt;3 解析编号&lt;/b&gt;&lt;br&gt;重复印刷&lt;br&gt;页面文本&lt;br&gt;标题词表" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF2E3;strokeColor=#C77B30;strokeWidth=2;align=left;verticalAlign=top;spacingLeft=14;spacingTop=12;fontFamily=Microsoft YaHei;fontSize=13;fontColor=#5C2E0B;" vertex="1" parent="1">
+          <mxGeometry x="800" y="285" width="320" height="160" as="geometry" />
+        </mxCell>
+        <mxCell id="s4" value="&lt;b&gt;4 关联结构&lt;/b&gt;&lt;br&gt;表内 / 跨页&lt;br&gt;证据 · 名称 · SMILES&lt;br&gt;链接依据与状态" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3EEFF;strokeColor=#8E77C8;strokeWidth=2;align=left;verticalAlign=top;spacingLeft=14;spacingTop=12;fontFamily=Microsoft YaHei;fontSize=13;fontColor=#3F2D70;" vertex="1" parent="1">
+          <mxGeometry x="1160" y="285" width="320" height="160" as="geometry" />
+        </mxCell>
+
+        <mxCell id="diamond" value="&lt;b&gt;证据充分且无歧义？&lt;/b&gt;" style="rhombus;whiteSpace=wrap;html=1;fillColor=#FFFFFF;strokeColor=#5B6B82;strokeWidth=2;fontFamily=Microsoft YaHei;fontSize=16;fontColor=#1B2A41;" vertex="1" parent="1">
+          <mxGeometry x="1160" y="490" width="320" height="120" as="geometry" />
+        </mxCell>
+
+        <mxCell id="review" value="&lt;b&gt;审阅项&lt;/b&gt;&lt;br&gt;低置信 / 未解决链接&lt;br&gt;人工确认" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#F3EEFF;strokeColor=#8E77C8;strokeWidth=2;align=left;verticalAlign=top;spacingLeft=14;spacingTop=12;fontFamily=Microsoft YaHei;fontSize=13;fontColor=#3F2D70;" vertex="1" parent="1">
+          <mxGeometry x="440" y="650" width="320" height="95" as="geometry" />
+        </mxCell>
+        <mxCell id="unassigned" value="&lt;b&gt;显式未归属&lt;/b&gt;&lt;br&gt;ambiguous · structure_missing&lt;br&gt;not_tested · 保留原因" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF2E3;strokeColor=#C77B30;strokeWidth=2;align=left;verticalAlign=top;spacingLeft=14;spacingTop=12;fontFamily=Microsoft YaHei;fontSize=13;fontColor=#5C2E0B;" vertex="1" parent="1">
+          <mxGeometry x="800" y="650" width="320" height="95" as="geometry" />
+        </mxCell>
+        <mxCell id="linked" value="&lt;b&gt;linked 构效对&lt;/b&gt;&lt;br&gt;读数 + 结构 + 证据 ID&lt;br&gt;进入可查询事实" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#EAF7EF;strokeColor=#4E9A68;strokeWidth=2;align=left;verticalAlign=top;spacingLeft=14;spacingTop=12;fontFamily=Microsoft YaHei;fontSize=13;fontColor=#174A2C;" vertex="1" parent="1">
+          <mxGeometry x="1160" y="650" width="320" height="95" as="geometry" />
+        </mxCell>
+
+        <mxCell id="output" value="&lt;b&gt;持久化与发布&lt;/b&gt;　measurements · measurement_attribution · molecules　→　patent_facts.json · document_tree" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#FFF9EC;strokeColor=#D8A94A;strokeWidth=2;align=left;verticalAlign=middle;spacingLeft=16;fontFamily=Microsoft YaHei;fontSize=14;fontColor=#5C430C;" vertex="1" parent="1">
+          <mxGeometry x="80" y="790" width="1400" height="60" as="geometry" />
+        </mxCell>
+
+        <mxCell id="e_sql_s1" edge="1" parent="1" source="sql" target="s1" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B6B82;strokeWidth=2.5;endArrow=block;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_s1_s2" edge="1" parent="1" source="s1" target="s2" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B6B82;strokeWidth=2.5;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_s2_s3" edge="1" parent="1" source="s2" target="s3" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B6B82;strokeWidth=2.5;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_s3_s4" edge="1" parent="1" source="s3" target="s4" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B6B82;strokeWidth=2.5;endArrow=block;endFill=1;exitX=1;exitY=0.5;entryX=0;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_s4_d" edge="1" parent="1" source="s4" target="diamond" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#5B6B82;strokeWidth=2.5;endArrow=block;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_yes" edge="1" parent="1" source="diamond" target="linked" value="是" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#4E9A68;strokeWidth=2.5;endArrow=block;endFill=1;fontFamily=Microsoft YaHei;fontSize=12;fontColor=#174A2C;labelBackgroundColor=#FFFFFF;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_no" edge="1" parent="1" source="diamond" target="unassigned" value="否" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#C77B30;strokeWidth=2.5;endArrow=block;endFill=1;fontFamily=Microsoft YaHei;fontSize=12;fontColor=#5C2E0B;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;entryX=1;entryY=0.4;">
+          <mxGeometry relative="1" as="geometry">
+            <Array as="points">
+              <mxPoint x="1140" y="550" />
+              <mxPoint x="1140" y="688" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="e_un_review" edge="1" parent="1" source="unassigned" target="review" value="进入审阅" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#8E77C8;strokeWidth=2;dashed=1;dashPattern=6 6;endArrow=block;endFill=1;fontFamily=Microsoft YaHei;fontSize=11;fontColor=#5B4B8A;labelBackgroundColor=#FFFFFF;exitX=0;exitY=0.5;entryX=1;entryY=0.5;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_linked_out" edge="1" parent="1" source="linked" target="output" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#4E9A68;strokeWidth=2.5;endArrow=block;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_un_out" edge="1" parent="1" source="unassigned" target="output" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#C77B30;strokeWidth=2.5;endArrow=block;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+        <mxCell id="e_review_out" edge="1" parent="1" source="review" target="output" style="edgeStyle=orthogonalEdgeStyle;rounded=1;html=1;strokeColor=#8E77C8;strokeWidth=2;dashed=1;dashPattern=6 6;endArrow=block;endFill=1;exitX=0.5;exitY=1;entryX=0.5;entryY=0;">
+          <mxGeometry relative="1" as="geometry" />
+        </mxCell>
+
+        <mxCell id="legend" value="&lt;b&gt;实线&lt;/b&gt; = 确定性写入      ·      &lt;b&gt;虚线&lt;/b&gt; = 异常 / 人工路径      ·      所有事实保留证据 ID" style="text;html=1;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=12;fontColor=#5B6B82;" vertex="1" parent="1">
+          <mxGeometry x="80" y="862" width="1000" height="24" as="geometry" />
+        </mxCell>
+        <mxCell id="note" value="PPT 草稿 · 16:9" style="text;html=1;strokeColor=none;fillColor=none;align=right;verticalAlign=middle;fontFamily=Microsoft YaHei;fontSize=11;fontColor=#8A97A8;" vertex="1" parent="1">
+          <mxGeometry x="1160" y="862" width="320" height="24" as="geometry" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

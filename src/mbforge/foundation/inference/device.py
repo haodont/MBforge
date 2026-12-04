@@ -25,7 +25,7 @@ def is_gpu_available() -> bool:
         _gpu_cached = False
         return False
     try:
-        import torch  # noqa: F401
+        import torch
 
         available = torch.cuda.is_available()
     except ImportError:

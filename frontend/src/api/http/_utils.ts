@@ -3,7 +3,7 @@
 import {
   AppError,
   ErrorCode,
-  Severity,
+  type Severity,
   getErrorMessage,
   severityFromHttpStatus,
   type AppErrorOpts,
@@ -175,11 +175,6 @@ export async function httpPost<T>(path: string, body: Record<string, unknown> = 
   return httpFetch<T>(path, { method: 'POST', body: JSON.stringify(body) })
 }
 
-export async function httpPostBlob(path: string, body: Record<string, unknown>): Promise<Blob> {
-  const resp = await httpRequest(path, { method: 'POST', body: JSON.stringify(body) })
-  return resp.blob()
-}
-
 export async function httpGet<T>(path: string): Promise<T> {
   return httpFetch<T>(path, { method: 'GET' })
 }
@@ -187,20 +182,6 @@ export async function httpGet<T>(path: string): Promise<T> {
 export async function httpGetText(path: string): Promise<string> {
   const resp = await httpRequest(path, { method: 'GET' })
   return resp.text()
-}
-
-/** Fetch text from a same-origin URL outside the API namespace. */
-export async function fetchTextUrl(url: string): Promise<string> {
-  const resp = await httpRequest(url, { method: 'GET' }, false)
-  return resp.text()
-}
-
-export async function httpPut<T>(path: string, body: Record<string, unknown> = {}): Promise<T> {
-  return httpFetch<T>(path, { method: 'PUT', body: JSON.stringify(body) })
-}
-
-export async function httpDelete<T>(path: string, body?: Record<string, unknown>): Promise<T> {
-  return httpFetch<T>(path, { method: 'DELETE', ...(body ? { body: JSON.stringify(body) } : {}) })
 }
 
 export async function invokeWithError<T>(
@@ -219,9 +200,18 @@ export async function invokeWithError<T>(
   }
 }
 
+/**
+ * A ResizeObserver that re-triggered itself inside one delivery is reported by
+ * the browser as a window `error`, with no error object and nothing to handle.
+ * It is a scheduling note, not a failure: `utils/resize` defers those writes,
+ * but a third-party component can still produce it, and it must never become a
+ * red toast.
+ */
 export function registerGlobalErrorHandlers(): () => void {
   if (typeof window === 'undefined') return () => {}
   const onError = (event: ErrorEvent) => {
+    const raw = event.message || (event.error instanceof Error ? event.error.message : '')
+    if (raw.includes('ResizeObserver loop')) return
     const c = classifyError(event.error ?? event.message)
     showToast(`未捕获的错误: ${c.message}`, 'error')
   }

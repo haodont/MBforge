@@ -26,47 +26,49 @@ class LibraryListDocumentsRequest(BaseModel):
 
 
 class LibraryDeleteDocumentsRequest(BaseModel):
-    """Batch document deletion: one request removes every ``doc_ids`` entry."""
+    """Delete one or more documents: stored PDF, artifacts, rows and jobs.
+
+    Deletion is not reversible and drops the readings it owned, so the browser
+    asks for confirmation before sending this; the server only refuses an empty
+    or oversized batch.
+    """
 
     library_root: str | None = None
-    doc_ids: list[str] = Field(default_factory=list, min_length=1)
-
-
-class LibraryMoleculeEvidenceUpdateRequest(BaseModel):
-    library_root: str | None = None
-    name: str = ""
-    smiles: str = ""
-
-
-#: Bounded like every other evidence-id batch in the app; a viewer that needs more
-#: pages through the document instead.
-MAX_EVIDENCE_RESOLVE_IDS = 50
-
-
-class LibraryEvidenceResolveRequest(BaseModel):
-    """Resolve many evidence ids in one call (the viewer's per-compound passages)."""
-
-    library_root: str | None = None
-    evidence_ids: list[str] = Field(
-        default_factory=list, max_length=MAX_EVIDENCE_RESOLVE_IDS
+    doc_ids: list[str] = Field(
+        default_factory=list,
+        min_length=1,
+        max_length=100,
+        description="Document ids to delete; unknown ids are ignored.",
     )
-
-
-class LibraryConfigureRequest(BaseModel):
-    root: str = ""
 
 
 # ---- Response models ----
 
 
-class LibraryImportResponse(BaseModel):
-    success: bool = True
-    document: dict[str, Any]
-    run_id: str | None = None
-
-
 class LibraryDocumentsResponse(BaseModel):
     documents: list[dict[str, Any]] = []
+
+
+class LibraryDeleteDocumentsResponse(BaseModel):
+    """How many documents were removed and which ids were asked for."""
+
+    success: bool = True
+    deleted: int
+    doc_ids: list[str] = []
+
+
+class LibraryImportDocumentResponse(BaseModel):
+    """The document a PDF upload registered, plus the job it started.
+
+    ``job_id`` is null when ``ingest.auto_enqueue_on_import`` is disabled or the
+    enqueue failed; the bytes are still stored either way.
+    """
+
+    doc_id: str
+    title: str
+    file_name: str
+    status: str
+    job_id: str | None = None
 
 
 class LibraryEvidenceItem(BaseModel):
@@ -93,21 +95,6 @@ class LibraryEvidenceItem(BaseModel):
     #: layout encoded it (``0`` = body margin, ``1``+ = an indented sub-item).
     paragraph_line: int = 0
     indent_level: int = 0
-
-
-class LibraryConfigureResponse(BaseModel):
-    success: bool = True
-    root: str
-
-
-class LibraryDeleteDocumentsResponse(BaseModel):
-    success: bool = True
-    deleted: int = 0
-
-
-class LibraryMoleculeEvidenceUpdateResponse(BaseModel):
-    success: bool = True
-    evidence_id: str
 
 
 class EvidenceLocationResponse(BaseModel):

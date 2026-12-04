@@ -7,57 +7,24 @@ import pytest
 from fastapi.testclient import TestClient
 
 
-def test_library_status_and_configure(
-    app_client: TestClient, tmp_path: Path, monkeypatch
+def test_library_status_reports_the_resolved_root(
+    app_client: TestClient,
 ) -> None:
-    """The library surface reports its configuration and accepts a new root."""
+    """The library surface reports its configuration; setting a root is a CLI
+    operation, so the router only reads it."""
     resp = app_client.get("/api/v1/library/status")
     assert resp.status_code == 200
     data = resp.json()
     assert data["configured"] is True
     assert "root" in data
 
-    # Isolate the global settings file so the test does not overwrite user config.
-    from mbforge.foundation import config
-
-    settings_path = tmp_path / "settings.json"
-    settings_path.parent.mkdir(parents=True, exist_ok=True)
-    monkeypatch.setattr(config, "_SETTINGS_PATH", settings_path)
-
-    root = str(tmp_path / "new_lib")
-    resp = app_client.post("/api/v1/library/configure", json={"root": root})
-    assert resp.status_code == 200
-    assert resp.json()["success"] is True
-
 
 def test_document_evidence_resolution_scopes_to_its_document(
     app_client: TestClient, tmp_library: Path
 ) -> None:
-    """Batch resolution keeps only ids of the requested document (dropping
-    foreign/missing ones); single resolution 404s for a foreign document."""
+    """Single resolution 404s for a foreign/missing document or evidence id."""
     from mbforge.db.source_evidence import persist_source_evidence
     from mbforge.domain.evidence import SourceEvidence
-
-    here = SourceEvidence.create(
-        doc_id="doc-batch", page=3, bbox=(1, 2, 3, 4), raw_text="1H NMR"
-    )
-    also = SourceEvidence.create(
-        doc_id="doc-batch", page=4, bbox=(5, 6, 7, 8), raw_text="MS"
-    )
-    there = SourceEvidence.create(
-        doc_id="doc-elsewhere", page=9, bbox=(0, 0, 1, 1), raw_text="NMR"
-    )
-    persist_source_evidence(tmp_library, [here, also])
-    persist_source_evidence(tmp_library, [there])
-
-    result = app_client.post(
-        "/api/v1/library/documents/doc-batch/evidence/resolve",
-        json={"evidence_ids": [here.evidence_id, there.evidence_id, "missing"]},
-    )
-    assert result.status_code == 200
-    resolved = result.json()
-    assert [item["evidence_id"] for item in resolved] == [here.evidence_id]
-    assert resolved[0]["page"] == 3
 
     evidence = SourceEvidence.create(
         doc_id="doc-bound", page=2, bbox=(10, 20, 30, 40), raw_text="< 100 nM"
@@ -102,84 +69,16 @@ def test_missing_patent_facts_are_an_expected_not_found_not_a_stack_trace(
     assert not record.exc_info
 
 
-def test_library_import_registers_and_enqueues_processing_run(
-    app_client: TestClient, tmp_library: Path
+def test_library_get_document_file(
+    app_client: TestClient, tmp_library: Path, tmp_path: Path
 ) -> None:
-    """An import lists the document immediately at ``pending`` and submits it
-    for processing in the same request, reporting the created ``run_id``."""
-    from mbforge.db.sqlite.database import DatabaseManager
     from mbforge.service.use_cases.documents.library import LibraryStore
 
     pdf_bytes = b"%PDF-1.4 fake pdf"
-    resp = app_client.post(
-        "/api/v1/library/import",
-        data={"title": "Test Paper"},
-        files={"file": ("test.pdf", pdf_bytes, "application/pdf")},
-    )
-    assert resp.status_code == 200
-    data = resp.json()
-    assert data["success"] is True
-    doc_id = data["document"]["doc_id"]
-    # Import started processing, so it reports the run it created.
-    assert data["run_id"]
+    src = tmp_path / "test.pdf"
+    src.write_bytes(pdf_bytes)
+    doc_id = LibraryStore.get(str(tmp_library)).add_document(src).doc_id
 
-    # A freshly imported document is visible right away, resting at pending.
-    store = LibraryStore.get(str(tmp_library))
-    doc = store.get_document(doc_id)
-    assert doc is not None
-    assert doc.status == "pending"
-    assert doc_id in {d.doc_id for d in store.list_documents()}
-
-    # Once the run records an outcome the status reflects it.
-    store.update_document_status(doc_id, "ready")
-    resp = app_client.post("/api/v1/library/documents", json={})
-    assert resp.status_code == 200
-    ids = {d["doc_id"] for d in resp.json()["documents"]}
-    assert doc_id in ids
-
-    # One DAG node per stage, all owned by the run reported to the caller.
-    db = DatabaseManager.get(str(tmp_library))
-    with db.connection() as conn:
-        rows = conn.execute(
-            "SELECT doc_id, run_id, status FROM ingest_queue WHERE doc_id = ?",
-            (doc_id,),
-        ).fetchall()
-    assert rows
-    assert {row["run_id"] for row in rows} == {data["run_id"]}
-
-
-def test_library_import_respects_disabled_auto_enqueue(
-    app_client: TestClient, tmp_library: Path, patch_config
-) -> None:
-    """``ingest.auto_enqueue_on_import = false`` keeps import a register-only step."""
-    from mbforge.db.sqlite.database import DatabaseManager
-
-    patch_config(lambda cfg: setattr(cfg.ingest, "auto_enqueue_on_import", False))
-
-    resp = app_client.post(
-        "/api/v1/library/import",
-        files={"file": ("manual.pdf", b"%PDF-1.4 fake pdf", "application/pdf")},
-    )
-    assert resp.status_code == 200
-    body = resp.json()
-    assert body["run_id"] is None
-
-    db = DatabaseManager.get(str(tmp_library))
-    with db.connection() as conn:
-        count = conn.execute(
-            "SELECT COUNT(*) FROM ingest_queue WHERE doc_id = ?",
-            (body["document"]["doc_id"],),
-        ).fetchone()[0]
-    assert count == 0
-
-
-def test_library_get_document_file(app_client: TestClient) -> None:
-    pdf_bytes = b"%PDF-1.4 fake pdf"
-    resp = app_client.post(
-        "/api/v1/library/import",
-        files={"file": ("test.pdf", pdf_bytes, "application/pdf")},
-    )
-    doc_id = resp.json()["document"]["doc_id"]
     resp = app_client.get(f"/api/v1/library/documents/{doc_id}/file")
     assert resp.status_code == 200
     assert resp.content == pdf_bytes
@@ -283,17 +182,14 @@ def test_library_get_document_evidence_annotates_patent_paragraphs(
 
 
 def test_library_get_document_crop_normalizes_paths_and_404s_missing(
-    app_client: TestClient, tmp_library: Path
+    app_client: TestClient, tmp_library: Path, sample_pdf: Path
 ) -> None:
     """Historical data stores absolute crop paths in image_path; the crop
     endpoint must normalize them to the filename and serve the image, and a
     missing crop is a 404."""
-    pdf_bytes = b"%PDF-1.4 fake pdf"
-    resp = app_client.post(
-        "/api/v1/library/import",
-        files={"file": ("test.pdf", pdf_bytes, "application/pdf")},
-    )
-    doc_id = resp.json()["document"]["doc_id"]
+    from mbforge.service.use_cases.documents.library import LibraryStore
+
+    doc_id = LibraryStore.get(str(tmp_library)).add_document(sample_pdf).doc_id
 
     crops = tmp_library / "storage" / doc_id / "crops"
     crops.mkdir(parents=True, exist_ok=True)
@@ -314,3 +210,113 @@ def test_library_get_document_crop_normalizes_paths_and_404s_missing(
         params={"rel_path": "no_such_crop.png"},
     )
     assert missing.status_code == 404
+
+
+def test_delete_documents_removes_storage_rows_and_jobs(
+    app_client: TestClient, tmp_library: Path
+) -> None:
+    """The workspace delete button's route: cancelling a live job first, then
+    removing the stored PDF, the SQL rows and the ingest bookkeeping."""
+    from mbforge.db.sqlite.database import DatabaseManager
+    from mbforge.service.use_cases.documents.library import LibraryStore
+
+    store = LibraryStore.get(tmp_library)
+    src = tmp_library / "delete-me.pdf"
+    src.write_bytes(b"pdf content")
+    doc = store.add_document(src, title="Delete me")
+
+    db = DatabaseManager.get(str(tmp_library))
+    with db.connection() as kb:
+        kb.execute(
+            "INSERT INTO jobs "
+            "(id, doc_id, file_path, start_stage, stage, status, created_at, updated_at) "
+            "VALUES (?, ?, ?, 'extract', 'extract', 'processing', 1, 1)",
+            ("job-del", doc.doc_id, "delete-me.pdf"),
+        )
+
+    resp = app_client.post(
+        "/api/v1/library/documents/delete",
+        json={"doc_ids": [doc.doc_id]},
+    )
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["deleted"] == 1
+
+    assert store.get_document(doc.doc_id) is None
+    assert not (tmp_library / "storage" / doc.doc_id).exists()
+    with db.connection() as kb:
+        assert (
+            kb.execute(
+                "SELECT COUNT(*) FROM jobs WHERE doc_id = ?", (doc.doc_id,)
+            ).fetchone()[0]
+            == 0
+        )
+
+
+def test_delete_documents_rejects_an_empty_batch(
+    app_client: TestClient,
+) -> None:
+    """An empty selection is a client bug, not a request to clear the library."""
+    resp = app_client.post(
+        "/api/v1/library/documents/delete",
+        json={"doc_ids": []},
+    )
+    assert resp.status_code == 422
+
+
+def test_pdf_import_registers_the_upload_and_returns_its_job(
+    app_client: TestClient,
+    tmp_library: Path,
+    sample_pdf: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The workspace Import button's transport: bytes in, one registered
+    document and its enqueued job out.
+
+    Enqueue is stubbed (router tests never start a worker); the real store path
+    proves the content address, the stored bytes and the staging cleanup.
+    """
+    from mbforge.service.use_cases.pipeline import ingest
+    from mbforge.service.use_cases.pipeline.ingest import EnqueuedJob
+
+    calls: list[tuple[str, str]] = []
+
+    async def fake_auto_enqueue(root: str, doc_id: str) -> EnqueuedJob:
+        calls.append((root, doc_id))
+        return EnqueuedJob(doc_id=doc_id, job_id="job-import")
+
+    monkeypatch.setattr(ingest, "auto_enqueue_on_import", fake_auto_enqueue)
+
+    pdf_bytes = sample_pdf.read_bytes()
+    resp = app_client.post(
+        "/api/v1/library/documents/import",
+        files={"file": ("paper.pdf", pdf_bytes, "application/pdf")},
+        data={"library_root": str(tmp_library)},
+    )
+
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["file_name"] == "paper.pdf"
+    assert body["title"] == "paper"
+    assert body["job_id"] == "job-import"
+    assert calls == [(str(tmp_library), body["doc_id"])]
+
+    stored = tmp_library / "storage" / body["doc_id"] / "paper.pdf"
+    assert stored.read_bytes() == pdf_bytes
+    assert not list((tmp_library / ".mbforge" / "uploads").glob("*.pdf"))
+
+
+def test_pdf_import_rejects_a_non_pdf_without_storing_a_document(
+    app_client: TestClient,
+    tmp_library: Path,
+) -> None:
+    """A mistaken extension is a validation error, not a registered document."""
+    resp = app_client.post(
+        "/api/v1/library/documents/import",
+        files={"file": ("notes.txt", b"hello", "text/plain")},
+        data={"library_root": str(tmp_library)},
+    )
+
+    assert resp.status_code == 422
+    assert resp.json()["error_code"] == "validation_error"
+    assert not (tmp_library / "storage").exists()
+    assert not list((tmp_library / ".mbforge" / "uploads").glob("*.pdf"))
